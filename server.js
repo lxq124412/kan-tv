@@ -569,6 +569,10 @@ const server = http.createServer(async (req, res) => {
     if (authUser(req)) { res.writeHead(302, { Location: '/' }); return res.end(); }
     return serveStatic(req, res);
   }
+  // PWA 资源放行：安装与数字资产链接校验需要未登录即可读取
+  if (p === '/manifest.json' || p === '/sw.js' || p === '/icon-192.png' || p === '/icon-512.png' || p.startsWith('/.well-known/')) {
+    return serveStatic(req, res);
+  }
 
   // ---- 其余全部需要登录 ----
   const currentUser = authUser(req);

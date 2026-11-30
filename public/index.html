@@ -24,6 +24,9 @@
 <script src="https://cdn.jsdelivr.net/npm/dplayer/dist/DPlayer.min.js"></script>
 <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
 <link rel="stylesheet" href="/style.css?v=5" />
+<link rel="manifest" href="/manifest.json" />
+<meta name="theme-color" content="#e50914" />
+<link rel="apple-touch-icon" href="/icon-192.png" />
 </head>
 <body class="bg-bg text-slate-100 min-h-screen">
 <div id="app">
@@ -254,5 +257,12 @@
   </footer>
 </div>
 <script src="/app.js?v=5"></script>
+<script>
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', function () {
+    navigator.serviceWorker.register('/sw.js').catch(function () {});
+  });
+}
+</script>
 </body>
 </html>
