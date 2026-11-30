@@ -117,7 +117,25 @@ createApp({
     const favorites = ref(JSON.parse(localStorage.getItem('tv_fav') || '[]'));
 
     function showToast(msg) { toast.value = msg; setTimeout(() => { if (toast.value === msg) toast.value = ''; }, 2200); }
-    function api(url) { return fetch(url).then((r) => r.json()); }
+    // 带超时与自动重试：服务休眠唤醒首次请求可能很慢，失败后自动重试而不是直接报错
+    async function api(url, retries = 2) {
+      let lastErr;
+      for (let attempt = 0; attempt <= retries; attempt++) {
+        try {
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), 90000);
+          let r;
+          try { r = await fetch(url, { signal: ctrl.signal }); } finally { clearTimeout(timer); }
+          if (r.status === 401) { location.href = '/login.html'; return {}; }
+          if (r.status >= 500) throw new Error('http ' + r.status);
+          return await r.json();
+        } catch (e) {
+          lastErr = e;
+          if (attempt < retries) await new Promise((res) => setTimeout(res, 1500 * (attempt + 1)));
+        }
+      }
+      throw lastErr;
+    }
     function go(path) { location.hash = path; }
 
     function doSearch() {
