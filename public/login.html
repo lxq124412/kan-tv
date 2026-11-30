@@ -36,6 +36,9 @@
   .err { color: #ff6b6b; font-size: 12.5px; text-align: center; height: 18px; margin-top: 10px; }
   .foot { text-align: center; font-size: 11.5px; color: #5b5b6b; margin-top: 22px; }
 </style>
+<link rel="manifest" href="/manifest.json" />
+<meta name="theme-color" content="#e50914" />
+<link rel="apple-touch-icon" href="/icon-192.png" />
 </head>
 <body>
   <form class="card" id="form" autocomplete="on">
@@ -78,6 +81,13 @@
     }
     btn.disabled = false; btn.textContent = '登 录';
   });
+</script>
+<script>
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', function () {
+    navigator.serviceWorker.register('/sw.js').catch(function () {});
+  });
+}
 </script>
 </body>
 </html>
