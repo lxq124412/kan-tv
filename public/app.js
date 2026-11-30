@@ -1,0 +1,476 @@
+/* 看电视 - 前端逻辑（Vue3 SPA，hash 路由） */
+const { createApp, ref, reactive, computed, onMounted, onUnmounted, nextTick, watch } = Vue;
+
+function parseHash() {
+  const h = location.hash.replace(/^#/, '') || '/';
+  const [pathPart, queryPart] = h.split('?');
+  const parts = pathPart.split('/').filter(Boolean);
+  const query = {};
+  if (queryPart) queryPart.split('&').forEach((kv) => { const [k, v] = kv.split('='); if (k) query[decodeURIComponent(k)] = v ? decodeURIComponent(v) : ''; });
+  const view = parts[0] || 'home';
+  const r = { view };
+  if (view === 'category') {
+    r.cat = parts[1] || 'movie';
+    r.sub = query.sub || 'all';
+    r.pg = parseInt(query.pg, 10) || 1;
+  }
+  if (view === 'search') {
+    r.kw = decodeURIComponent(parts[1] || '');
+    r.pg = parseInt(query.pg, 10) || 1;
+  }
+  if (view === 'detail' || view === 'play') {
+    r.source = parts[1]; r.ids = parts[2];
+    if (view === 'play') { const e = parseInt(parts[3], 10); r.ep = Number.isFinite(e) ? e : 0; }
+  }
+  return r;
+}
+
+// ============ 工具函数 ============
+function proxyImg(url) {
+  if (!url) return '';
+  if (!/^https?:\/\//.test(url)) return '';
+  // 同域/localhost 直接用
+  if (url.startsWith(location.origin)) return url;
+  return '/api/proxy-img?url=' + encodeURIComponent(url);
+}
+function proxySeg(url) {
+  if (!url) return url;
+  if (!/^https?:\/\//.test(url)) return url;
+  return '/api/seg?url=' + encodeURIComponent(url);
+}
+
+createApp({
+  setup() {
+    const route = ref(parseHash());
+    const toast = ref('');
+    const searchInput = ref('');
+
+    const categories = ref([
+      { key: 'movie', label: '电影', icon: '🎬' },
+      { key: 'tv', label: '电视剧', icon: '📺' },
+      { key: 'variety', label: '综艺', icon: '🎤' },
+      { key: 'anime', label: '动漫', icon: '🌸' },
+      { key: 'doc', label: '纪录片', icon: '🌍' },
+    ]);
+    const catLabel = (k) => (categories.value.find((c) => c.key === k) || { label: '其他' }).label;
+
+    // 首页
+    const hero = ref(null);
+    const categoryRows = reactive({ movie: [], tv: [], variety: [], anime: [], doc: [] });
+
+    // 列表（分类/搜索/历史/收藏）
+    const feedList = ref([]);
+    const feedLoading = ref(false);
+    const feedPageCount = ref(0); // 真实总页数（后端返回的单一 type_id pagecount）
+    const curPage = ref(1);
+    const subCats = ref([]); // 当前大类下的子类列表（api/cats 返回）
+    const curSub = ref('all'); // 当前选中的子类
+
+    // 分页辅助：根据总页数生成页码按钮（最多显示 7 个）
+    const pageButtons = computed(() => {
+      const total = feedPageCount.value;
+      const cur = curPage.value;
+      if (total <= 1) return [];
+      const arr = [];
+      const maxBtns = 7;
+      let start = Math.max(1, cur - Math.floor(maxBtns / 2));
+      let end = Math.min(total, start + maxBtns - 1);
+      start = Math.max(1, end - maxBtns + 1);
+      for (let i = start; i <= end; i++) arr.push(i);
+      return arr;
+    });
+
+    // 详情 / 播放
+    const detail = ref(null);
+    const altSources = ref([]);
+    const altLoading = ref(false);
+    const curEp = ref(0);
+    const playerError = ref(false);
+    let dp = null;
+    let errorTries = 0;
+    let probeToken = 0;
+    let curPlayUrl = '';    // 当前播放的原始地址（直连用）
+    let proxyTried = false; // 是否已 fallback 到代理线路
+
+    // hls.js 调优：点播场景下优先攒足缓冲以对抗网络抖动，减少卡顿
+    const HLS_CONFIG = {
+      enableWorker: true,
+      lowLatencyMode: false,
+      backBufferLength: 120,
+      maxBufferLength: 60,
+      maxMaxBufferLength: 600,
+      maxBufferSize: 60 * 1000 * 1000,
+      maxBufferHole: 0.5,
+      startLevel: -1,
+      capLevelToPlayerSize: false,
+      manifestLoadingMaxRetry: 8,
+      manifestLoadingRetryDelay: 500,
+      levelLoadingMaxRetry: 8,
+      levelLoadingRetryDelay: 500,
+      fragLoadingMaxRetry: 8,
+      fragLoadingRetryDelay: 500,
+      fragLoadingTimeOut: 30000,
+    };
+
+    // 历史 / 收藏
+    const history = ref(JSON.parse(localStorage.getItem('tv_history') || '[]'));
+    const favorites = ref(JSON.parse(localStorage.getItem('tv_fav') || '[]'));
+
+    function showToast(msg) { toast.value = msg; setTimeout(() => { if (toast.value === msg) toast.value = ''; }, 2200); }
+    function api(url) { return fetch(url).then((r) => r.json()); }
+    function go(path) { location.hash = path; }
+
+    function doSearch() {
+      const kw = searchInput.value.trim();
+      if (!kw) return;
+      go('/search/' + encodeURIComponent(kw));
+    }
+    function openDetail(item) { go('/detail/' + item.source + '/' + item.vod_id); }
+
+    function playFromDetail(i) {
+      const d = detail.value;
+      if (!d) return;
+      go('/play/' + d.source + '/' + d.vod_id + '/' + i);
+    }
+
+    const currentEpName = computed(() => {
+      const d = detail.value;
+      return d && d.episodes && d.episodes[curEp.value] ? d.episodes[curEp.value].name : '';
+    });
+
+    // 首页：只拉 pg=1 就够（多源各返回 20 条，合并后远超过 24）
+    async function loadHome() {
+      hero.value = null;
+      Object.keys(categoryRows).forEach((k) => (categoryRows[k] = []));
+      try {
+        const cats = ['movie', 'tv', 'variety', 'anime', 'doc'];
+        const results = await Promise.allSettled(
+          cats.map((c) => api('/api/list?source=all&pg=1&cat=' + c))
+        );
+        for (let i = 0; i < cats.length; i++) {
+          const r = results[i];
+          const items = r.status === 'fulfilled' ? (r.value.list || []) : [];
+          const seen = new Set();
+          let n = 0;
+          for (const it of items) {
+            const key = (it.vod_name || '') + '|' + (it.vod_id || '');
+            if (seen.has(key)) continue;
+            seen.add(key);
+            if (n < 24) { categoryRows[cats[i]].push(it); n++; }
+            if (!hero.value && it.vod_pic) hero.value = it;
+          }
+        }
+      } catch (e) { showToast('加载失败，请刷新重试'); }
+    }
+
+    // 分类页：先加载子分类，然后带 cat+sub+pg 拉列表
+    async function loadSubCats() {
+      const cat = route.value.cat;
+      try {
+        const data = await api('/api/cats?cat=' + cat);
+        if (data.code === 1) subCats.value = data.subs || [];
+      } catch (_) { subCats.value = []; }
+    }
+
+    // 分类页：拉指定页（每次只拉这一页，不再无限追加）
+    async function loadCategory() {
+      feedLoading.value = true;
+      try {
+        const cat = route.value.cat;
+        const sub = curSub.value === 'all' ? '' : curSub.value;
+        const page = curPage.value;
+        let url = '/api/list?source=all&pg=' + page + '&cat=' + cat;
+        if (sub) url += '&sub=' + encodeURIComponent(sub);
+        const data = await api(url);
+        feedList.value = data.list || [];
+        const pc = parseInt(data.pagecount, 10) || 0;
+        feedPageCount.value = pc;
+      } catch (e) { showToast('加载失败'); }
+      feedLoading.value = false;
+    }
+
+    function gotoPage(n) {
+      if (n < 1 || n > feedPageCount.value || n === curPage.value) return;
+      curPage.value = n;
+      // 更新 hash 以便前进/后退
+      const cat = route.value.cat;
+      const sub = curSub.value === 'all' ? '' : ('&sub=' + encodeURIComponent(curSub.value));
+      location.hash = '/category/' + cat + '?pg=' + n + sub;
+      loadCategory();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+    function prevPage() { gotoPage(curPage.value - 1); }
+    function nextPage() { gotoPage(curPage.value + 1); }
+    function selectSub(sub) {
+      curSub.value = sub;
+      curPage.value = 1;
+      loadCategory();
+      const cat = route.value.cat;
+      const s = sub === 'all' ? '' : ('&sub=' + encodeURIComponent(sub));
+      location.hash = '/category/' + cat + '?pg=1' + s;
+    }
+
+    async function loadSearch() {
+      feedLoading.value = true;
+      try {
+        const page = curPage.value;
+        const data = await api('/api/list?source=all&pg=' + page + '&wd=' + encodeURIComponent(route.value.kw));
+        feedList.value = data.list || [];
+        feedPageCount.value = parseInt(data.pagecount, 10) || 0;
+      } catch (e) { showToast('搜索失败'); }
+      feedLoading.value = false;
+    }
+
+    function loadHistoryFeed() { feedList.value = [...history.value].reverse(); feedPageCount.value = 0; curPage.value = 1; }
+    function loadFavFeed() { feedList.value = [...favorites.value].reverse(); feedPageCount.value = 0; curPage.value = 1; }
+
+    // 详情
+    async function loadDetail() {
+      detail.value = null; altSources.value = []; curEp.value = 0; errorTries = 0;
+      const r = route.value;
+      try {
+        const data = await api('/api/detail?source=' + r.source + '&ids=' + r.ids);
+        if (data.code === 1) {
+          detail.value = data.data;
+          findAltSources(data.data.vod_name, r.source);
+        } else showToast('加载详情失败');
+      } catch (e) { showToast('加载失败'); }
+    }
+
+    async function findAltSources(title, excludeSource) {
+      altLoading.value = true; altSources.value = [];
+      try {
+        const data = await api('/api/list?source=all&pg=1&wd=' + encodeURIComponent(title));
+        const candidates = (data.list || []).filter((x) => x.source !== excludeSource && (x.vod_name || '').trim() === (title || '').trim());
+        const picked = candidates.slice(0, 3);
+        const details = await Promise.allSettled(picked.map((c) => api('/api/detail?source=' + c.source + '&ids=' + c.vod_id)));
+        altSources.value = details.map((r) => (r.status === 'fulfilled' && r.value.code === 1 ? r.value.data : null)).filter(Boolean);
+      } catch (e) { /* ignore */ }
+      altLoading.value = false;
+    }
+
+    function switchAltSource(a) {
+      detail.value = a; curEp.value = 0;
+      if (route.value.view === 'play') loadPlayer(a.episodes[0] && a.episodes[0].url);
+    }
+    function switchPlaySource(a) {
+      detail.value = a;
+      const idx = Math.min(curEp.value, Math.max(0, (a.episodes || []).length - 1));
+      curEp.value = idx;
+      loadPlayer(a.episodes[idx] && a.episodes[idx].url);
+    }
+
+    // 播放器
+    function destroyPlayer() { if (dp) { try { dp.destroy(); } catch (e) {} dp = null; } }
+
+    function createDp(videoUrl) {
+      nextTick(() => {
+        const el = document.getElementById('dplayer');
+        if (!el) return;
+        try {
+          dp = new DPlayer({
+            container: el,
+            video: { url: videoUrl, type: 'hls' },
+            pluginOptions: { hls: { ...HLS_CONFIG } },
+            autoplay: true,
+            theme: '#e50914',
+            lang: 'zh-cn',
+            preload: 'auto',
+            volume: 0.8,
+          });
+          dp.on('error', onPlayerError);
+          window.__dp = dp;
+        } catch (e) { onPlayerError(); }
+      });
+    }
+
+    function loadPlayer(url) {
+      if (!url) { showToast('没有可用的播放地址'); return; }
+      playerError.value = false;
+      curPlayUrl = url;
+      proxyTried = false;
+      destroyPlayer();
+      // 源站 m3u8 / ts / AES key 均返回 Access-Control-Allow-Origin: *，优先直连
+      // 走代理会破坏相对路径的 base URL（尤其 enc.key），导致无法解密、一直加载
+      // 直连失败（个别源 CORS 拦截）再 fallback 到 /api/seg 代理
+      createDp(url);
+    }
+
+    function tryProxyFallback() {
+      if (proxyTried) return false;
+      if (!curPlayUrl || !/\.m3u8($|\?)/i.test(curPlayUrl)) return false;
+      proxyTried = true;
+      destroyPlayer();
+      createDp(proxySeg(curPlayUrl));
+      return true;
+    }
+
+    function onPlayerError() {
+      // 直连失败先试一次代理 fallback
+      if (tryProxyFallback()) { showToast('直连受限，切换代理线路中…'); return; }
+      errorTries++;
+      if (errorTries > 3) { playerError.value = true; showToast('当前线路无法播放，请手动切换线路'); return; }
+      const idx = altSources.value.findIndex((a) => a.episodes && a.episodes.length);
+      if (idx >= 0) {
+        const a = altSources.value.splice(idx, 1)[0];
+        detail.value = a;
+        const ei = Math.min(curEp.value, a.episodes.length - 1);
+        curEp.value = ei;
+        showToast('线路切换中…');
+        loadPlayer(a.episodes[ei].url);
+      } else {
+        playerError.value = true;
+      }
+    }
+
+    // 测速：直接测源站 URL（不走代理，测真实到达速度）
+    async function probeSpeed(m3u8Url) {
+      if (!m3u8Url) return 0;
+      try {
+        const r = await fetch(m3u8Url, { cache: 'no-store' });
+        if (!r.ok) return 0;
+        const text = await r.text();
+        const lines = text.split('\n').map((s) => s.trim()).filter((s) => s && !s.startsWith('#'));
+        if (!lines.length) return 0;
+        const base = m3u8Url.slice(0, m3u8Url.lastIndexOf('/') + 1);
+        const seg = lines[0].startsWith('http') ? lines[0] : base + lines[0];
+        const t0 = performance.now();
+        const fr = await fetch(seg, { cache: 'no-store' });
+        const buf = await fr.arrayBuffer();
+        const dt = (performance.now() - t0) / 1000;
+        if (dt <= 0) return 0;
+        return (buf.byteLength * 8) / 1e6 / dt;
+      } catch (e) { return 0; }
+    }
+
+    async function probeAndSwitchFastest() {
+      if (route.value.view !== 'play') return;
+      const token = ++probeToken;
+      const d = detail.value;
+      if (!d || !d.episodes || !d.episodes.length) return;
+      const candidates = [{ detail: d, isCurrent: true }].concat(
+        altSources.value.map((a) => ({ detail: a, isCurrent: false }))
+      );
+      const speeds = await Promise.all(candidates.map((c) => probeSpeed(c.detail.episodes[0].url)));
+      if (token !== probeToken) return;
+      let bestI = 0;
+      for (let i = 1; i < candidates.length; i++) if (speeds[i] > speeds[bestI]) bestI = i;
+      if (bestI === 0 || speeds[bestI] <= 0) return;
+      if (speeds[bestI] < speeds[0] * 1.3) return;
+      const a = candidates[bestI].detail;
+      showToast('检测到更快线路，已切换到「' + a.sourceName + '」');
+      altSources.value = altSources.value.filter((x) => x.source !== a.source);
+      altSources.value.unshift(detail.value);
+      detail.value = a;
+      const idx = Math.min(curEp.value, Math.max(0, a.episodes.length - 1));
+      curEp.value = idx;
+      loadPlayer(a.episodes[idx].url);
+    }
+
+    function playEp(i) {
+      const d = detail.value;
+      if (!d || !d.episodes[i]) return;
+      curEp.value = i;
+      errorTries = 0;
+      loadPlayer(d.episodes[i].url);
+      saveHistory(d, i);
+      location.hash = '/play/' + d.source + '/' + d.vod_id + '/' + i;
+    }
+
+    // 历史 / 收藏
+    function saveHistory(d, epIdx) {
+      const rec = {
+        source: d.source, ids: d.vod_id, vod_id: d.vod_id,
+        vod_name: d.vod_name, vod_pic: d.vod_pic,
+        type_name: d.type_name, category: d.category, sourceName: d.sourceName,
+        vod_remarks: d.vod_remarks,
+        ep: epIdx, epName: (d.episodes[epIdx] && d.episodes[epIdx].name) || '',
+        time: Date.now(),
+      };
+      let arr = history.value.filter((x) => !(x.source === d.source && x.ids === d.vod_id));
+      arr.unshift(rec);
+      if (arr.length > 60) arr = arr.slice(0, 60);
+      history.value = arr;
+      localStorage.setItem('tv_history', JSON.stringify(arr));
+    }
+    function isFav(d) { return favorites.value.some((x) => x.source === d.source && x.ids === d.vod_id); }
+    function toggleFav(d) {
+      if (isFav(d)) {
+        favorites.value = favorites.value.filter((x) => !(x.source === d.source && x.ids === d.vod_id));
+        showToast('已取消收藏');
+      } else {
+        favorites.value.unshift({
+          source: d.source, ids: d.vod_id, vod_id: d.vod_id,
+          vod_name: d.vod_name, vod_pic: d.vod_pic,
+          type_name: d.type_name, category: d.category, sourceName: d.sourceName,
+          vod_remarks: d.vod_remarks,
+        });
+        showToast('已加入收藏');
+      }
+      localStorage.setItem('tv_fav', JSON.stringify(favorites.value));
+    }
+
+    // 播放页
+    async function loadPlay() {
+      const r = route.value;
+      errorTries = 0; playerError.value = false;
+      const sameTitle = detail.value && detail.value.source === r.source && String(detail.value.vod_id) === String(r.ids);
+      if (sameTitle) {
+        const idx = Math.min(Number.isInteger(r.ep) ? r.ep : 0, Math.max(0, detail.value.episodes.length - 1));
+        curEp.value = idx;
+        loadPlayer(detail.value.episodes[idx] && detail.value.episodes[idx].url);
+        return;
+      }
+      detail.value = null; altSources.value = [];
+      curEp.value = Number.isInteger(r.ep) ? r.ep : 0;
+      try {
+        const data = await api('/api/detail?source=' + r.source + '&ids=' + r.ids);
+        if (data.code === 1) {
+          detail.value = data.data;
+          findAltSources(data.data.vod_name, r.source).then(() => probeAndSwitchFastest());
+          const idx = Math.min(curEp.value, Math.max(0, data.data.episodes.length - 1));
+          curEp.value = idx;
+          saveHistory(data.data, idx);
+          loadPlayer(data.data.episodes[idx] && data.data.episodes[idx].url);
+        } else showToast('加载失败');
+      } catch (e) { showToast('加载失败'); }
+    }
+
+    watch(route, async (r) => {
+      destroyPlayer();
+      if (r.view === 'home') loadHome();
+      else if (r.view === 'category') {
+        // 同步 hash 里的 sub/pg 到状态
+        curSub.value = r.sub || 'all';
+        curPage.value = r.pg || 1;
+        feedList.value = [];
+        feedPageCount.value = 0;
+        await loadSubCats();
+        loadCategory();
+      } else if (r.view === 'search') {
+        curPage.value = r.pg || 1;
+        feedList.value = [];
+        feedPageCount.value = 0;
+        loadSearch();
+      } else if (r.view === 'history') loadHistoryFeed();
+      else if (r.view === 'favorites') loadFavFeed();
+      else if (r.view === 'detail') loadDetail();
+      else if (r.view === 'play') loadPlay();
+    }, { immediate: true });
+
+    window.addEventListener('hashchange', () => { route.value = parseHash(); window.scrollTo(0, 0); });
+    onUnmounted(() => destroyPlayer());
+
+    return {
+      route, toast, searchInput, categories, catLabel,
+      hero, categoryRows,
+      feedList, feedLoading, curPage, feedPageCount, pageButtons,
+      subCats, curSub, selectSub, gotoPage, prevPage, nextPage,
+      detail, altSources, altLoading, curEp, playerError, currentEpName,
+      doSearch, openDetail, playFromDetail, playEp,
+      toggleFav, isFav, switchAltSource, switchPlaySource,
+      history, favorites,
+      proxyImg,
+    };
+  },
+}).mount('#app');

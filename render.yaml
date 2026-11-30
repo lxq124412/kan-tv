@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: kan-tv
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      - key: ADMIN_USER
+        value: admin
+      - key: ADMIN_PASS
+        sync: false
+      - key: SITE_SECRET
+        sync: false

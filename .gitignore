@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.screenshots/
+
+# 含明文密码，禁止提交到仓库
+execution_config.json
+deploy.ps1
+
+# 仅 Trae 平台使用
+build.sh
+run.sh

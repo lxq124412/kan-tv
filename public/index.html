@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<title>看电视 · 在线影视</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script>
+  tailwind.config = {
+    darkMode: 'class',
+    theme: {
+      extend: {
+        colors: {
+          bg: '#0a0a0f',
+          panel: '#13131c',
+          accent: '#e50914',
+        },
+      },
+    },
+  };
+</script>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/dplayer/dist/DPlayer.min.css" />
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/dplayer/dist/DPlayer.min.js"></script>
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+<link rel="stylesheet" href="/style.css?v=4" />
+</head>
+<body class="bg-bg text-slate-100 min-h-screen">
+<div id="app">
+  <!-- 顶部导航 -->
+  <header class="sticky top-0 z-40 backdrop-blur bg-bg/80 border-b border-white/5">
+    <div class="max-w-[1600px] mx-auto px-4 h-16 flex items-center gap-4">
+      <a href="#/" class="flex items-center gap-2 shrink-0">
+        <span class="text-2xl">📺</span>
+        <span class="text-xl font-bold tracking-wide">看<span class="text-accent">电视</span></span>
+      </a>
+      <nav class="hidden md:flex items-center gap-1">
+        <a v-for="c in categories" :key="c.key" :href="'#/category/' + c.key"
+           class="px-3 py-1.5 rounded-full text-sm transition hover:bg-white/10"
+           :class="route.view==='category' && route.cat===c.key ? 'bg-accent text-white' : 'text-slate-300'">
+          {{ c.icon }} {{ c.label }}
+        </a>
+      </nav>
+      <form class="flex-1 max-w-md ml-auto" @submit.prevent="doSearch">
+        <div class="relative">
+          <input v-model="searchInput" type="text" placeholder="搜索影视剧、综艺、动漫…"
+                 class="w-full bg-panel/70 border border-white/10 rounded-full pl-10 pr-4 py-2 text-sm focus:outline-none focus:border-accent/60 placeholder:text-slate-500" />
+          <span class="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400">🔍</span>
+        </div>
+      </form>
+      <a href="#/history" class="hidden sm:block text-sm text-slate-300 hover:text-white px-2" title="观看历史">🕘</a>
+      <a href="#/favorites" class="hidden sm:block text-sm text-slate-300 hover:text-white px-2" title="我的收藏">⭐</a>
+    </div>
+    <!-- 移动端分类横滑 -->
+    <div class="md:hidden flex gap-2 overflow-x-auto px-4 pb-2 no-scrollbar">
+      <a v-for="c in categories" :key="c.key" :href="'#/category/' + c.key"
+         class="shrink-0 px-3 py-1 rounded-full text-xs border border-white/10"
+         :class="route.view==='category' && route.cat===c.key ? 'bg-accent border-accent text-white' : 'bg-panel text-slate-300'">
+        {{ c.icon }} {{ c.label }}
+      </a>
+    </div>
+  </header>
+
+  <!-- 全局加载提示 -->
+  <div v-if="toast" class="fixed top-20 left-1/2 -translate-x-1/2 z-50 bg-panel border border-white/10 px-4 py-2 rounded-lg text-sm shadow-xl">{{ toast }}</div>
+
+  <main class="max-w-[1600px] mx-auto px-4 py-6">
+
+    <!-- 首页 -->
+    <section v-if="route.view==='home'">
+      <!-- 大图推荐 -->
+      <div v-if="hero" class="relative rounded-2xl overflow-hidden mb-8 h-[260px] sm:h-[380px] md:h-[460px] group cursor-pointer" @click="openDetail(hero)">
+        <img :src="proxyImg(hero.vod_pic)" :alt="hero.vod_name" class="w-full h-full object-cover" referrerpolicy="no-referrer"
+             onerror="this.src='data:image/svg+xml;utf8,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 800 600%22><rect width=%22800%22 height=%22600%22 fill=%22%2313131c%22/><text x=%2250%25%22 y=%2250%25%22 fill=%22%23333%22 font-size=%2224%22 text-anchor=%22middle%22>无封面</text></svg>';this.onerror=null" />
+        <div class="absolute inset-0 bg-gradient-to-t from-bg via-bg/50 to-transparent"></div>
+        <div class="absolute bottom-0 left-0 p-6 md:p-10 max-w-2xl">
+          <span class="inline-block px-2 py-0.5 rounded bg-accent text-xs mb-2">{{ catLabel(hero.category) }}</span>
+          <h1 class="text-2xl md:text-4xl font-bold mb-2 drop-shadow">{{ hero.vod_name }}</h1>
+          <p class="text-sm text-slate-300 line-clamp-2 mb-3">{{ hero.vod_remarks }} · {{ hero.type_name }}</p>
+          <button class="px-6 py-2.5 rounded-full bg-white text-bg font-semibold hover:bg-accent hover:text-white transition text-sm">▶ 立即播放</button>
+        </div>
+      </div>
+      <div v-else class="h-[260px] sm:h-[380px] rounded-2xl bg-panel animate-pulse mb-8 flex items-center justify-center text-slate-500">正在加载推荐…</div>
+
+      <!-- 分类横滑 -->
+      <div v-for="c in categories" :key="'row-'+c.key" class="mb-8">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="text-lg font-semibold flex items-center gap-2">{{ c.icon }} {{ c.label }}<span class="text-xs text-slate-500 font-normal">最新</span></h2>
+          <a :href="'#/category/'+c.key" class="text-xs text-slate-400 hover:text-accent">更多 →</a>
+        </div>
+        <div class="flex gap-3 overflow-x-auto no-scrollbar pb-2">
+          <div v-for="item in categoryRows[c.key]" :key="item.source+'-'+item.vod_id"
+               class="shrink-0 w-32 sm:w-36 cursor-pointer group" @click="openDetail(item)">
+            <div class="relative aspect-[2/3] rounded-lg overflow-hidden bg-panel">
+              <img :src="proxyImg(item.vod_pic)" :alt="item.vod_name" loading="lazy" referrerpolicy="no-referrer"
+                   class="w-full h-full object-cover group-hover:scale-105 transition duration-300"
+                   onerror="this.src='data:image/svg+xml;utf8,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 200 300%22><rect width=%22200%22 height=%22300%22 fill=%22%2313131c%22/></svg>';this.onerror=null" />
+              <span v-if="item.vod_remarks" class="absolute bottom-1 left-1 text-[10px] bg-black/70 px-1.5 py-0.5 rounded">{{ item.vod_remarks }}</span>
+            </div>
+            <p class="mt-1.5 text-xs truncate text-slate-300 group-hover:text-white">{{ item.vod_name }}</p>
+          </div>
+          <div v-if="categoryRows[c.key].length===0" class="text-xs text-slate-600 py-8">加载中…</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 分类 / 搜索 / 历史 / 收藏 -->
+    <section v-else-if="['category','search','history','favorites'].includes(route.view)">
+      <h2 class="text-xl font-bold mb-4">
+        <template v-if="route.view==='category'">{{ catLabel(route.cat) }}</template>
+        <template v-else-if="route.view==='search'">搜索：{{ route.kw }}</template>
+        <template v-else-if="route.view==='history'">🕘 观看历史</template>
+        <template v-else>⭐ 我的收藏</template>
+      </h2>
+
+      <!-- 子分类筛选（仅分类页） -->
+      <div v-if="route.view==='category' && subCats.length>0" class="flex flex-wrap gap-2 mb-5">
+        <button @click="selectSub('all')" :class="['px-3 py-1.5 rounded-full text-sm transition', curSub==='all' ? 'bg-accent text-white' : 'bg-white/5 text-slate-300 hover:bg-white/10']">全部</button>
+        <button v-for="s in subCats" :key="s.name" @click="selectSub(s.name)" :class="['px-3 py-1.5 rounded-full text-sm transition', curSub===s.name ? 'bg-accent text-white' : 'bg-white/5 text-slate-300 hover:bg-white/10']">{{ s.name }}</button>
+      </div>
+
+      <div v-if="feedList.length===0 && !feedLoading" class="text-center py-20 text-slate-500">暂无内容</div>
+      <div class="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7 gap-3">
+        <div v-for="item in feedList" :key="item.source+'-'+item.vod_id" class="cursor-pointer group" @click="openDetail(item)">
+          <div class="relative aspect-[2/3] rounded-lg overflow-hidden bg-panel">
+            <img :src="proxyImg(item.vod_pic)" :alt="item.vod_name" loading="lazy" referrerpolicy="no-referrer"
+                 class="w-full h-full object-cover group-hover:scale-105 transition duration-300"
+                 onerror="this.src='data:image/svg+xml;utf8,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 200 300%22><rect width=%22200%22 height=%22300%22 fill=%22%2313131c%22/></svg>';this.onerror=null" />
+            <span v-if="item.vod_remarks" class="absolute bottom-1 left-1 text-[10px] bg-black/70 px-1.5 py-0.5 rounded">{{ item.vod_remarks }}</span>
+            <span class="absolute top-1 right-1 text-[10px] bg-accent/80 px-1.5 py-0.5 rounded">{{ item.sourceName }}</span>
+          </div>
+          <p class="mt-1.5 text-xs truncate text-slate-300 group-hover:text-white">{{ item.vod_name }}</p>
+        </div>
+      </div>
+
+      <!-- 加载中提示 -->
+      <div v-if="feedLoading" class="text-center py-6 text-slate-500 text-sm">加载中…</div>
+
+      <!-- 分页组件（分类/搜索） -->
+      <div v-if="feedPageCount>1 && ['category','search'].includes(route.view)" class="mt-8 flex items-center justify-center gap-1">
+        <button @click="prevPage" :disabled="curPage<=1 || feedLoading"
+                class="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 disabled:opacity-40 disabled:cursor-not-allowed text-sm">‹ 上一页</button>
+        <button v-for="p in pageButtons" :key="p" @click="gotoPage(p)"
+                :class="['px-3 py-1.5 rounded-lg text-sm transition', p===curPage ? 'bg-accent text-white' : 'bg-white/5 hover:bg-white/10 text-slate-300']">{{ p }}</button>
+        <span v-if="pageButtons.length>0 && pageButtons[0]>1" class="px-2 text-slate-600">…</span>
+        <span v-if="pageButtons.length>0 && pageButtons[pageButtons.length-1]<feedPageCount" class="px-2 text-slate-600">…</span>
+        <span class="px-2 text-xs text-slate-500">共 {{ feedPageCount }} 页</span>
+        <button @click="nextPage" :disabled="curPage>=feedPageCount || feedLoading"
+                class="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 disabled:opacity-40 disabled:cursor-not-allowed text-sm">下一页 ›</button>
+      </div>
+    </section>
+
+    <!-- 详情页 -->
+    <section v-else-if="route.view==='detail'">
+      <div v-if="!detail" class="text-center py-20 text-slate-500">加载中…</div>
+      <div v-else>
+        <div class="relative rounded-2xl overflow-hidden mb-6 h-48 sm:h-64 md:h-80">
+          <img :src="proxyImg(detail.vod_pic)" class="w-full h-full object-cover blur-sm scale-110 opacity-50" referrerpolicy="no-referrer"
+               onerror="this.style.display='none'" />
+          <div class="absolute inset-0 bg-gradient-to-t from-bg to-transparent"></div>
+        </div>
+        <div class="flex flex-col md:flex-row gap-6 -mt-20 md:-mt-28 relative">
+          <img :src="proxyImg(detail.vod_pic)" class="w-32 sm:w-40 md:w-48 aspect-[2/3] rounded-xl object-cover shadow-2xl border border-white/10 shrink-0 mx-auto md:mx-0 bg-panel" referrerpolicy="no-referrer"
+               onerror="this.src='data:image/svg+xml;utf8,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 200 300%22><rect width=%22200%22 height=%22300%22 fill=%22%2313131c%22/><text x=%2250%25%22 y=%2250%25%22 fill=%22%23333%22 font-size=%2216%22 text-anchor=%22middle%22>无封面</text></svg>';this.onerror=null" />
+          <div class="flex-1 min-w-0">
+            <h1 class="text-2xl md:text-3xl font-bold mb-2">{{ detail.vod_name }}</h1>
+            <p class="text-sm text-slate-400 mb-3">
+              <span>{{ catLabel(detail.category) }}</span>
+              <span v-if="detail.type_name"> · {{ detail.type_name }}</span>
+              <span v-if="detail.vod_year"> · {{ detail.vod_year }}</span>
+              <span v-if="detail.vod_area"> · {{ detail.vod_area }}</span>
+              <span v-if="detail.vod_remarks"> · {{ detail.vod_remarks }}</span>
+              <span> · 源：{{ detail.sourceName }}</span>
+            </p>
+            <p v-if="detail.vod_actor" class="text-xs text-slate-400 mb-1">主演：{{ detail.vod_actor }}</p>
+            <p v-if="detail.vod_director" class="text-xs text-slate-400 mb-2">导演：{{ detail.vod_director }}</p>
+            <p v-if="detail.vod_content" class="text-sm text-slate-300 line-clamp-4 mb-4 whitespace-pre-line">{{ detail.vod_content }}</p>
+            <div class="flex gap-2 flex-wrap">
+              <button @click="playFromDetail(0)" class="px-5 py-2 rounded-full bg-accent hover:bg-red-600 text-white text-sm font-semibold">▶ 播放</button>
+              <button @click="toggleFav(detail)" class="px-5 py-2 rounded-full border border-white/15 hover:bg-white/10 text-sm">
+                {{ isFav(detail) ? '★ 已收藏' : '☆ 收藏' }}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 换源 -->
+        <div v-if="altSources.length>0" class="mt-6 flex items-center gap-2 flex-wrap">
+          <span class="text-xs text-slate-400">换源：</span>
+          <button v-for="a in altSources" :key="a.source" @click="switchAltSource(a)"
+                  class="px-3 py-1 rounded-full text-xs border"
+                  :class="a.source===detail.source ? 'bg-accent border-accent text-white' : 'border-white/15 hover:bg-white/10'">
+            {{ a.sourceName }}
+          </button>
+          <span v-if="altLoading" class="text-xs text-slate-500">查找其他线路…</span>
+        </div>
+
+        <!-- 选集 -->
+        <div class="mt-8">
+          <h3 class="text-lg font-semibold mb-3">选集 <span class="text-xs text-slate-500">({{ detail.episodes.length }})</span></h3>
+          <div v-if="detail.episodes.length===0" class="text-sm text-slate-500">暂无播放地址</div>
+          <div class="flex flex-wrap gap-2">
+            <button v-for="(ep, i) in detail.episodes" :key="i" @click="playFromDetail(i)"
+                    class="px-3 py-1.5 rounded-lg text-sm border min-w-[3.5rem] transition"
+                    :class="(i<6) ? 'bg-white/5 border-white/10 hover:border-accent hover:text-accent' : 'bg-panel/50 border-white/5 hover:border-white/20'"
+                    :title="ep.name">{{ ep.name }}</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 播放页 -->
+    <section v-else-if="route.view==='play'">
+      <div v-if="!detail" class="text-center py-20 text-slate-500">加载中…</div>
+      <div v-else class="grid grid-cols-1 lg:grid-cols-[1fr_320px] gap-4">
+        <div>
+          <div id="dplayer" class="w-full aspect-video rounded-xl overflow-hidden bg-black"></div>
+          <div class="flex items-center justify-between mt-3 mb-1">
+            <h1 class="text-lg font-semibold truncate">{{ detail.vod_name }} <span class="text-sm text-slate-400">— {{ currentEpName }}</span></h1>
+            <button v-if="detail.episodes[curEp+1]" @click="playEp(curEp+1)" class="text-xs px-3 py-1.5 rounded-full bg-accent hover:bg-red-600">下一集 ▶</button>
+          </div>
+          <div class="flex items-center gap-2 flex-wrap mt-2">
+            <span class="text-xs text-slate-400">线路：</span>
+            <button v-for="a in [{source:detail.source,sourceName:detail.sourceName}].concat(altSources)" :key="a.source"
+                    @click="switchPlaySource(a)"
+                    class="px-3 py-1 rounded-full text-xs border"
+                    :class="a.source===detail.source ? 'bg-accent border-accent text-white' : 'border-white/15 hover:bg-white/10'">
+              {{ a.sourceName }}
+            </button>
+            <span v-if="playerError" class="text-xs text-yellow-400">当前线路播放失败，已尝试切换</span>
+          </div>
+        </div>
+        <div class="bg-panel/60 rounded-xl p-3 max-h-[70vh] overflow-y-auto no-scrollbar">
+          <h3 class="text-sm font-semibold mb-2 sticky top-0 bg-panel/90 py-1">选集</h3>
+          <div class="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-3 gap-1.5">
+            <button v-for="(ep,i) in detail.episodes" :key="i" @click="playEp(i)"
+                    class="px-1 py-1.5 rounded text-xs border transition truncate"
+                    :class="i===curEp ? 'bg-accent border-accent text-white' : 'border-white/10 hover:border-white/30'">
+              {{ ep.name }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <footer class="text-center text-xs text-slate-600 py-8">
+    数据来源于公开采集接口，仅供学习交流 · 所有视频版权归原平台所有
+    <div class="mt-2 space-x-3">
+      <a href="/admin.html" class="hover:text-slate-400">账号管理</a>
+      <a href="#" class="hover:text-slate-400" onclick="fetch('/api/logout',{method:'POST'}).then(function(){location.replace('/login.html')});return false;">退出登录</a>
+    </div>
+  </footer>
+</div>
+<script src="/app.js?v=4"></script>
+</body>
+</html>
