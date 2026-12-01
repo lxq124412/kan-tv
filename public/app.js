@@ -91,24 +91,25 @@ createApp({
     let probeToken = 0;
     let curPlayUrl = '';    // 当前播放的原始地址（直连用）
     let proxyTried = false; // 是否已 fallback 到代理线路
+    let watchdog = null;    // 播放加载看门狗：超时未出画面则自动换线
 
-    // hls.js 调优：点播场景下优先攒足缓冲以对抗网络抖动，减少卡顿
+    // hls.js 调优：控制缓冲大小，避免长时间播放内存膨胀导致卡顿
     const HLS_CONFIG = {
       enableWorker: true,
       lowLatencyMode: false,
-      backBufferLength: 120,
-      maxBufferLength: 60,
-      maxMaxBufferLength: 600,
-      maxBufferSize: 60 * 1000 * 1000,
+      backBufferLength: 30,          // 只保留 30 秒已播缓冲，及时释放内存
+      maxBufferLength: 30,           // 前台最多缓存 30 秒
+      maxMaxBufferLength: 60,
+      maxBufferSize: 30 * 1000 * 1000,
       maxBufferHole: 0.5,
       startLevel: -1,
-      capLevelToPlayerSize: false,
-      manifestLoadingMaxRetry: 8,
-      manifestLoadingRetryDelay: 500,
-      levelLoadingMaxRetry: 8,
-      levelLoadingRetryDelay: 500,
-      fragLoadingMaxRetry: 8,
-      fragLoadingRetryDelay: 500,
+      capLevelToPlayerSize: true,    // 按播放器尺寸限制码率，手机端更稳
+      manifestLoadingMaxRetry: 6,
+      manifestLoadingRetryDelay: 800,
+      levelLoadingMaxRetry: 6,
+      levelLoadingRetryDelay: 800,
+      fragLoadingMaxRetry: 6,
+      fragLoadingRetryDelay: 800,
       fragLoadingTimeOut: 30000,
     };
 
@@ -117,6 +118,23 @@ createApp({
     const favorites = ref(JSON.parse(localStorage.getItem('tv_fav') || '[]'));
 
     function showToast(msg) { toast.value = msg; setTimeout(() => { if (toast.value === msg) toast.value = ''; }, 2200); }
+
+    // 退出全屏后恢复页面滚动，避免全屏样式残留导致无法上下滑动
+    function resetFullscreenState() {
+      try {
+        if (document.fullscreenElement || document.webkitFullscreenElement) return;
+        document.documentElement.style.overflow = '';
+        document.body.style.overflow = '';
+        document.body.style.position = '';
+        document.body.classList.remove('dplayer-fullscreen', 'dplayer-full-win');
+        document.querySelectorAll('.dplayer-fullscreen, .dplayer-full-win').forEach((n) => {
+          n.classList.remove('dplayer-fullscreen', 'dplayer-full-win');
+        });
+      } catch (e) {}
+    }
+    ['fullscreenchange', 'webkitfullscreenchange'].forEach((ev) => {
+      document.addEventListener(ev, () => setTimeout(resetFullscreenState, 50));
+    });
     // 带超时与自动重试：服务休眠唤醒首次请求可能很慢，失败后自动重试而不是直接报错
     async function api(url, retries = 2) {
       let lastErr;
@@ -279,7 +297,7 @@ createApp({
     }
 
     // 播放器
-    function destroyPlayer() { if (dp) { try { dp.destroy(); } catch (e) {} dp = null; } }
+    function destroyPlayer() { clearTimeout(watchdog); if (dp) { try { dp.destroy(); } catch (e) {} dp = null; } }
 
     function createDp(videoUrl) {
       nextTick(() => {
@@ -298,6 +316,16 @@ createApp({
           });
           dp.on('error', onPlayerError);
           window.__dp = dp;
+          // 看门狗：15 秒内拿不到时长/首帧，视为该线路失效，自动切换
+          clearTimeout(watchdog);
+          let ok = false;
+          const markOk = () => { ok = true; clearTimeout(watchdog); };
+          const v = dp.video;
+          if (v) {
+            v.addEventListener('loadedmetadata', markOk, { once: true });
+            v.addEventListener('canplay', markOk, { once: true });
+          }
+          watchdog = setTimeout(() => { if (!ok && dp) onPlayerError(); }, 15000);
         } catch (e) { onPlayerError(); }
       });
     }
