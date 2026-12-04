@@ -247,6 +247,7 @@ createApp({
       fragLoadingMaxRetry: 8,
       fragLoadingRetryDelay: 600,
       fragLoadingTimeOut: 40000,
+      loader: SegPrefetchLoader,
     };
 
     // 历史 / 收藏
@@ -454,6 +455,7 @@ createApp({
       nextTick(() => {
         const el = document.getElementById('dplayer');
         if (!el) return;
+        if (/m3u8/i.test(videoUrl)) segLoadList(videoUrl);
         try {
           dp = new DPlayer({
             container: el,
@@ -478,9 +480,13 @@ createApp({
               playDuration.value = isFinite(v.duration) ? v.duration : 0;
               try { v.playbackRate = playRate.value; } catch (e) {}
               let startAt = 0;
-              if (resumeTarget > 5) { startAt = resumeTarget; showToast('已续播到 ' + fmtTime(startAt)); }
-              else if ((curSkip.value.intro || 0) > 3) { startAt = curSkip.value.intro; showToast('已自动跳过片头'); }
-              if (startAt > 0) { try { v.currentTime = startAt; } catch (e) {} }
+              const dur = isFinite(v.duration) ? v.duration : 0;
+              if (resumeTarget > 5) startAt = resumeTarget;
+              else if ((curSkip.value.intro || 0) > 3) startAt = curSkip.value.intro;
+              if (startAt > 0 && dur > 0 && startAt < dur - 5) {
+                try { v.currentTime = startAt; } catch (e) {}
+                showToast(resumeTarget > 5 ? '已续播到 ' + fmtTime(startAt) : '已自动跳过片头');
+              }
               resumeTarget = 0;
             }, { once: true });
             v.addEventListener('canplay', markOk, { once: true });
