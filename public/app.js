@@ -1,6 +1,127 @@
 /* 看电视 - 前端逻辑（Vue3 SPA，hash 路由） */
 const { createApp, ref, reactive, computed, onMounted, onUnmounted, nextTick, watch } = Vue;
 
+/* ===== 分片并发预取：绕开 hls.js 只能串行下载分片的限制 ===== */
+const SEG_CACHE = new Map();      // url -> ArrayBuffer
+const SEG_PENDING = new Map();    // url -> Promise<ArrayBuffer>
+const SEG_LIST = [];              // 当前播放列表的全部分片绝对地址
+const SEG_INDEX = new Map();      // url -> 序号
+const SEG_CACHE_MAX = 24;         // 最多缓存 24 片（约 30MB）
+const SEG_PREFETCH_COUNT = 4;     // 每次额外并发预取 4 片
+
+function segClear() {
+  SEG_CACHE.clear();
+  SEG_PENDING.clear();
+  SEG_LIST.length = 0;
+  SEG_INDEX.clear();
+}
+function segAbs(base, ref) {
+  try { return new URL(ref, base).href; } catch (e) { return ref; }
+}
+function segPut(url, buf) {
+  if (SEG_CACHE.size >= SEG_CACHE_MAX) {
+    const first = SEG_CACHE.keys().next().value;
+    if (first !== undefined) SEG_CACHE.delete(first);
+  }
+  SEG_CACHE.set(url, buf);
+}
+function segFetch(url) {
+  if (SEG_CACHE.has(url)) return Promise.resolve(SEG_CACHE.get(url));
+  if (SEG_PENDING.has(url)) return SEG_PENDING.get(url);
+  const p = fetch(url, { cache: 'default' })
+    .then((r) => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.arrayBuffer(); })
+    .then((buf) => { segPut(url, buf); return buf; })
+    .finally(() => { SEG_PENDING.delete(url); });
+  SEG_PENDING.set(url, p);
+  return p;
+}
+function segParse(base, text) {
+  const list = [];
+  text.split('\n').forEach((line) => {
+    const s = line.trim();
+    if (!s || s.startsWith('#')) return;
+    list.push(segAbs(base, s));
+  });
+  SEG_LIST.length = 0;
+  SEG_INDEX.clear();
+  list.forEach((u, i) => { SEG_LIST.push(u); if (!SEG_INDEX.has(u)) SEG_INDEX.set(u, i); });
+}
+async function segLoadList(m3u8Url) {
+  segClear();
+  try {
+    const r = await fetch(m3u8Url, { cache: 'no-store' });
+    if (!r.ok) return;
+    let text = await r.text();
+    if (/#EXT-X-STREAM-INF/i.test(text)) {
+      const lines = text.split('\n').map((s) => s.trim());
+      const si = lines.findIndex((l) => /^#EXT-X-STREAM-INF/i.test(l));
+      let sub = '';
+      for (let i = si + 1; i < lines.length; i++) {
+        if (lines[i] && !lines[i].startsWith('#')) { sub = lines[i]; break; }
+      }
+      if (!sub) return;
+      const subUrl = segAbs(m3u8Url, sub);
+      const r2 = await fetch(subUrl, { cache: 'no-store' });
+      if (!r2.ok) return;
+      text = await r2.text();
+      segParse(subUrl, text);
+      return;
+    }
+    segParse(m3u8Url, text);
+  } catch (e) {}
+}
+function segPrefetchAround(url) {
+  const i = SEG_INDEX.get(url);
+  if (i === undefined) return;
+  for (let k = 1; k <= SEG_PREFETCH_COUNT; k++) {
+    const u = SEG_LIST[i + k];
+    if (!u) break;
+    if (SEG_CACHE.has(u) || SEG_PENDING.has(u)) continue;
+    segFetch(u).catch(() => {});
+  }
+}
+class SegPrefetchLoader {
+  constructor(config) { this.config = config; this.ctrl = null; this.stats = { loaded: 0, total: 0, loading: { start: 0, first: 0, end: 0 } }; }
+  destroy() { this.aborted = true; if (this.ctrl) { try { this.ctrl.abort(); } catch (e) {} } }
+  abort() { this.destroy(); }
+  load(context, config, callbacks) {
+    const url = context.url;
+    const t0 = performance.now();
+    const hit = SEG_CACHE.get(url);
+    if (hit) {
+      this.stats.loaded = hit.byteLength;
+      this.stats.total = hit.byteLength;
+      this.stats.loading = { start: t0, first: t0, end: performance.now() };
+      callbacks.onSuccess({ url, data: hit.slice(0) }, this.stats, context, null);
+      segPrefetchAround(url);
+      return;
+    }
+    this.ctrl = new AbortController();
+    const signal = this.ctrl.signal;
+    fetch(url, { signal, cache: 'default' })
+      .then((r) => {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const cl = r.headers.get('content-length');
+        if (cl) this.stats.total = +cl;
+        return r.arrayBuffer();
+      })
+      .then((buf) => {
+        const now = performance.now();
+        this.stats.loaded = buf.byteLength;
+        this.stats.total = this.stats.total || buf.byteLength;
+        this.stats.loading = { start: t0, first: t0, end: now };
+        segPut(url, buf);
+        callbacks.onSuccess({ url, data: buf }, this.stats, context, null);
+        segPrefetchAround(url);
+      })
+      .catch((err) => {
+        if (err && err.name === 'AbortError') return;
+        callbacks.onError({ code: 0, text: (err && err.message) || 'network' }, context, null, null);
+      });
+  }
+}
+
+
 function parseHash() {
   const h = location.hash.replace(/^#/, '') || '/';
   const [pathPart, queryPart] = h.split('?');
@@ -120,6 +241,7 @@ createApp({
       fragLoadingMaxRetry: 8,
       fragLoadingRetryDelay: 600,
       fragLoadingTimeOut: 40000,
+      loader: SegPrefetchLoader,
     };
 
     // 历史 / 收藏
@@ -321,12 +443,13 @@ createApp({
     }
 
     // 播放器
-    function destroyPlayer() { clearTimeout(watchdog); playTime.value = 0; playDuration.value = 0; if (dp) { try { dp.destroy(); } catch (e) {} dp = null; } }
+    function destroyPlayer() { clearTimeout(watchdog); playTime.value = 0; playDuration.value = 0; segClear(); if (dp) { try { dp.destroy(); } catch (e) {} dp = null; } }
 
     function createDp(videoUrl) {
       nextTick(() => {
         const el = document.getElementById('dplayer');
         if (!el) return;
+        if (/m3u8/i.test(videoUrl)) segLoadList(videoUrl);
         try {
           dp = new DPlayer({
             container: el,
