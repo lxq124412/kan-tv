@@ -80,46 +80,63 @@ function segPrefetchAround(url) {
     segFetch(u).catch(() => {});
   }
 }
+function newSegStats() {
+  return {
+    aborted: false, loaded: 0, retry: 0, total: 0, chunkCount: 0, bwEstimate: 0,
+    loading: { start: 0, first: 0, end: 0 },
+    parsing: { start: 0, end: 0 },
+    buffering: { start: 0, end: 0 },
+  };
+}
 class SegPrefetchLoader {
   constructor(config) { this.config = config; this.ctrl = null; this.stats = { loaded: 0, total: 0, loading: { start: 0, first: 0, end: 0 } }; }
   destroy() { this.aborted = true; if (this.ctrl) { try { this.ctrl.abort(); } catch (e) {} } }
   abort() { this.destroy(); }
   load(context, config, callbacks) {
     const url = context.url;
+    const stats = this.stats = newSegStats();
     const t0 = performance.now();
-    const isText = context.responseType !== 'arraybuffer';
-    if (!isText) {
-      const hit = SEG_CACHE.get(url);
-      if (hit) {
-        this.stats.loaded = hit.byteLength;
-        this.stats.total = hit.byteLength;
-        this.stats.loading = { start: t0, first: t0, end: performance.now() };
-        callbacks.onSuccess({ url, data: hit.slice(0) }, this.stats, context, null);
-        segPrefetchAround(url);
-        return;
-      }
+    stats.loading.start = t0;
+    const hit = SEG_CACHE.get(url);
+    if (hit) {
+      const now = performance.now();
+      stats.loaded = stats.total = hit.byteLength;
+      stats.chunkCount = 1;
+      stats.loading.first = now;
+      stats.loading.end = now;
+      stats.bwEstimate = hit.byteLength * 8000 / Math.max(1, now - t0);
+      segPrefetchAround(url);
+      callbacks.onSuccess({ url, data: hit.slice(0) }, stats, context, null);
+      return;
     }
     this.ctrl = new AbortController();
     const signal = this.ctrl.signal;
+    const timeout = (config && config.fragLoadingTimeOut) || 40000;
+    const timer = setTimeout(() => { try { this.ctrl.abort(); } catch (e) {} }, timeout);
     fetch(url, { signal, cache: 'default' })
       .then((r) => {
         if (!r.ok) throw new Error('HTTP ' + r.status);
-        const cl = r.headers.get('content-length');
-        if (cl) this.stats.total = +cl;
-        return isText ? r.text() : r.arrayBuffer();
+        const cl = +r.headers.get('content-length') || 0;
+        if (cl) stats.total = cl;
+        return r.arrayBuffer();
       })
-      .then((data) => {
+      .then((buf) => {
+        clearTimeout(timer);
         const now = performance.now();
-        this.stats.loaded = isText ? data.length : data.byteLength;
-        this.stats.total = this.stats.total || this.stats.loaded;
-        this.stats.loading = { start: t0, first: t0, end: now };
-        if (!isText) segPut(url, data);
-        callbacks.onSuccess({ url, data }, this.stats, context, null);
-        if (!isText) segPrefetchAround(url);
+        stats.loaded = buf.byteLength;
+        stats.total = stats.total || buf.byteLength;
+        stats.chunkCount = 1;
+        stats.loading.first = t0 + 1;
+        stats.loading.end = now;
+        stats.bwEstimate = buf.byteLength * 8000 / Math.max(1, now - t0);
+        segPut(url, buf);
+        segPrefetchAround(url);
+        callbacks.onSuccess({ url, data: buf }, stats, context, null);
       })
       .catch((err) => {
+        clearTimeout(timer);
         if (err && err.name === 'AbortError') return;
-        callbacks.onError({ code: 0, text: (err && err.message) || 'network' }, context, null, null);
+        callbacks.onError({ code: 0, text: (err && err.message) || 'network', type: 'networkError' }, context, null, stats);
       });
   }
 }
@@ -247,6 +264,7 @@ createApp({
       fragLoadingMaxRetry: 8,
       fragLoadingRetryDelay: 600,
       fragLoadingTimeOut: 40000,
+      fLoader: SegPrefetchLoader,
     };
 
     // 历史 / 收藏
@@ -458,6 +476,7 @@ createApp({
       nextTick(() => {
         const el = document.getElementById('dplayer');
         if (!el) return;
+        if (/m3u8/i.test(videoUrl)) segLoadList(videoUrl);
         try {
           dp = new DPlayer({
             container: el,
