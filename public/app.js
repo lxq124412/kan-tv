@@ -210,12 +210,11 @@ createApp({
     let resumeTarget = 0;
     let autoNextTimer = null;
     let lastSaveTs = 0;
+    let outroDone = false;
     // 每部剧单独记忆片头/片尾，按 source:vod_id 存在浏览器本地
     const skipCfgMap = ref((() => { try { return JSON.parse(localStorage.getItem('tv_skip_cfg') || '{}'); } catch (e) { return {}; } })());
     const skipKey = computed(() => { const d = detail.value; return d ? (d.source + ':' + d.vod_id) : ''; });
     const curSkip = computed(() => skipCfgMap.value[skipKey.value] || { intro: 0, outro: 0 });
-    const showSkipIntro = computed(() => curSkip.value.intro > 0 && playTime.value > 1 && playTime.value < curSkip.value.intro - 1);
-    const showSkipOutro = computed(() => curSkip.value.outro > 0 && playDuration.value > 0 && playDuration.value - playTime.value < curSkip.value.outro && playDuration.value - playTime.value > 2);
     const altLoading = ref(false);
     const curEp = ref(0);
     const playerError = ref(false);
@@ -477,16 +476,21 @@ createApp({
               markOk();
               playDuration.value = isFinite(v.duration) ? v.duration : 0;
               try { v.playbackRate = playRate.value; } catch (e) {}
-              if (resumeTarget > 5) {
-                try { v.currentTime = resumeTarget; } catch (e) {}
-                showToast('已续播到 ' + fmtTime(resumeTarget));
-                resumeTarget = 0;
-              }
+              let startAt = 0;
+              if (resumeTarget > 5) { startAt = resumeTarget; showToast('已续播到 ' + fmtTime(startAt)); }
+              else if ((curSkip.value.intro || 0) > 3) { startAt = curSkip.value.intro; showToast('已自动跳过片头'); }
+              if (startAt > 0) { try { v.currentTime = startAt; } catch (e) {} }
+              resumeTarget = 0;
             }, { once: true });
             v.addEventListener('canplay', markOk, { once: true });
             v.addEventListener('timeupdate', () => {
               playTime.value = v.currentTime || 0;
               if (Date.now() - lastSaveTs > 10000) { lastSaveTs = Date.now(); saveProgress(); }
+              const outro = curSkip.value.outro || 0;
+              if (outro > 0 && !outroDone && playDuration.value > outro + 5 && (playDuration.value - playTime.value) <= outro) {
+                outroDone = true;
+                autoSkipOutro();
+              }
             });
             v.addEventListener('durationchange', () => { playDuration.value = isFinite(v.duration) ? v.duration : 0; });
             v.addEventListener('ended', () => {
@@ -509,6 +513,7 @@ createApp({
       curPlayUrl = url;
       proxyTried = false;
       resumeTarget = 0;
+      outroDone = false;
       clearTimeout(autoNextTimer);
       destroyPlayer();
       // 源站 m3u8 / ts / AES key 均返回 Access-Control-Allow-Origin: *，优先直连
@@ -598,11 +603,15 @@ createApp({
       location.hash = '/play/' + d.source + '/' + d.vod_id + '/' + i;
     }
 
-    function skipIntro() { if (dp && curSkip.value.intro > 0) dp.seek(curSkip.value.intro); }
-    function skipOutro() {
+    function autoSkipOutro() {
       const d = detail.value;
-      if (d && d.episodes && d.episodes[curEp.value + 1]) { playEp(curEp.value + 1); return; }
-      if (dp && playDuration.value > 0) dp.seek(Math.max(0, playDuration.value - 0.5));
+      if (d && d.episodes && d.episodes[curEp.value + 1]) {
+        showToast('已自动跳过片尾，播放下一集');
+        playEp(curEp.value + 1);
+      } else {
+        showToast('已自动跳过片尾');
+        if (dp && playDuration.value > 0) dp.seek(Math.max(0, playDuration.value - 0.5));
+      }
     }
     function setIntroPoint() {
       if (!dp || !skipKey.value) return;
@@ -766,7 +775,7 @@ createApp({
       feedList, feedLoading, curPage, feedPageCount, pageButtons,
       subCats, curSub, selectSub, gotoPage, prevPage, nextPage,
       detail, altSources, altLoading, curEp, playerError, currentEpName,
-      playTime, playDuration, showSkipIntro, showSkipOutro, skipIntro, skipOutro, retryPlay,
+      playTime, playDuration, retryPlay,
       playRate, cycleRate,
       curSkip, setIntroPoint, setOutroPoint, clearSkipPoints, goBack,
       doSearch, openDetail, playFromDetail, playEp,

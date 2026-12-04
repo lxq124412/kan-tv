@@ -23,7 +23,7 @@
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dplayer/dist/DPlayer.min.js"></script>
 <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
-<link rel="stylesheet" href="/style.css?v=14" />
+<link rel="stylesheet" href="/style.css?v=15" />
 <link rel="manifest" href="/manifest.json" />
 <meta name="theme-color" content="#e50914" />
 <link rel="apple-touch-icon" href="/icon-192.png" />
@@ -226,10 +226,8 @@
           </div>
           <div id="skip-bar-home">
             <div id="skip-bar" class="flex items-center gap-2 flex-wrap mt-2 text-xs">
-              <button v-show="showSkipIntro" @click="skipIntro" class="px-2.5 py-1.5 rounded-lg bg-accent hover:bg-red-600 text-white">跳过片头 ⏭</button>
-              <button v-show="showSkipOutro" @click="skipOutro" class="px-2.5 py-1.5 rounded-lg bg-accent hover:bg-red-600 text-white">跳过片尾 ⏭</button>
               <button @click="cycleRate" class="px-2 py-1 rounded border border-white/15 hover:bg-white/10 text-slate-200" title="播放速度">{{ playRate }}x</button>
-              <span class="text-slate-400">片头片尾：</span>
+              <span class="text-slate-400">片头片尾（自动跳过）：</span>
               <button @click="setIntroPoint" class="px-2 py-1 rounded border border-white/15 hover:bg-white/10 text-slate-200">设片头结束</button>
               <button @click="setOutroPoint" class="px-2 py-1 rounded border border-white/15 hover:bg-white/10 text-slate-200">设片尾开始</button>
               <button v-show="curSkip.intro || curSkip.outro" @click="clearSkipPoints" class="px-2 py-1 rounded border border-white/15 hover:bg-white/10 text-slate-200">清除</button>
@@ -272,7 +270,7 @@
     </div>
   </footer>
 </div>
-<script src="/app.js?v=14"></script>
+<script src="/app.js?v=15"></script>
 <script>
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', function () {
