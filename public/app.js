@@ -140,8 +140,23 @@ createApp({
         });
       } catch (e) {}
     }
+    function attachSkipBar() {
+      try {
+        const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+        const bar = document.getElementById('skip-bar');
+        const home = document.getElementById('skip-bar-home');
+        if (!bar || !home) return;
+        if (fsEl) {
+          if (bar.parentElement !== fsEl) fsEl.appendChild(bar);
+          bar.classList.add('fs-skip-bar');
+        } else {
+          if (bar.parentElement !== home) home.appendChild(bar);
+          bar.classList.remove('fs-skip-bar');
+        }
+      } catch (e) {}
+    }
     ['fullscreenchange', 'webkitfullscreenchange'].forEach((ev) => {
-      document.addEventListener(ev, () => setTimeout(resetFullscreenState, 50));
+      document.addEventListener(ev, () => setTimeout(() => { attachSkipBar(); resetFullscreenState(); }, 50));
     });
     // 带超时与自动重试：服务休眠唤醒首次请求可能很慢，失败后自动重试而不是直接报错
     async function api(url, retries = 2) {

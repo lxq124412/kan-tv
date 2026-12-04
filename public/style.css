@@ -19,3 +19,16 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC"
 
 /* 图片加载失败占位 */
 img { background: #1a1a24; }
+
+/* 全屏时片头片尾工具条浮动到右上角 */
+#skip-bar.fs-skip-bar {
+  position: fixed !important;
+  right: 14px;
+  top: 14px;
+  z-index: 2147483647;
+  background: rgba(0, 0, 0, 0.72);
+  padding: 8px 10px;
+  border-radius: 12px;
+  margin: 0 !important;
+  max-width: 92vw;
+}

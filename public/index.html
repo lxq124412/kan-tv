@@ -23,7 +23,7 @@
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dplayer/dist/DPlayer.min.js"></script>
 <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
-<link rel="stylesheet" href="/style.css?v=9" />
+<link rel="stylesheet" href="/style.css?v=10" />
 <link rel="manifest" href="/manifest.json" />
 <meta name="theme-color" content="#e50914" />
 <link rel="apple-touch-icon" href="/icon-192.png" />
@@ -218,11 +218,7 @@
       <div v-if="!detail" class="text-center py-20 text-slate-500">加载中…</div>
       <div v-else class="grid grid-cols-1 lg:grid-cols-[1fr_320px] gap-4">
         <div>
-          <div class="relative">
-            <div id="dplayer" class="w-full aspect-video rounded-xl overflow-hidden bg-black"></div>
-            <button v-if="showSkipIntro" @click="skipIntro" class="absolute right-3 top-3 z-20 px-3 py-1.5 rounded-lg bg-black/75 hover:bg-accent text-white text-xs">跳过片头 ⏭</button>
-            <button v-if="showSkipOutro" @click="skipOutro" class="absolute right-3 bottom-16 z-20 px-3 py-1.5 rounded-lg bg-black/75 hover:bg-accent text-white text-xs">跳过片尾 ⏭</button>
-          </div>
+          <div id="dplayer" class="w-full aspect-video rounded-xl overflow-hidden bg-black"></div>
           <div class="flex items-center justify-between gap-2 mt-3 mb-1">
             <div class="flex items-center gap-2 min-w-0">
               <button @click="goBack" class="shrink-0 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-sm">← 返回</button>
@@ -230,13 +226,17 @@
             </div>
             <button v-if="detail.episodes[curEp+1]" @click="playEp(curEp+1)" class="shrink-0 text-xs px-3 py-1.5 rounded-full bg-accent hover:bg-red-600">下一集 ▶</button>
           </div>
-          <div class="flex items-center gap-2 flex-wrap mt-2 text-xs text-slate-400">
-            <span>片头片尾：</span>
-            <button @click="setIntroPoint" class="px-2 py-1 rounded border border-white/15 hover:bg-white/10 text-slate-200">设片头结束</button>
-            <button @click="setOutroPoint" class="px-2 py-1 rounded border border-white/15 hover:bg-white/10 text-slate-200">设片尾开始</button>
-            <button v-if="curSkip.intro || curSkip.outro" @click="clearSkipPoints" class="px-2 py-1 rounded border border-white/15 hover:bg-white/10 text-slate-200">清除</button>
-            <span v-if="curSkip.intro" class="text-accent">片头 {{ curSkip.intro }}s</span>
-            <span v-if="curSkip.outro" class="text-accent">片尾 {{ curSkip.outro }}s</span>
+          <div id="skip-bar-home">
+            <div id="skip-bar" class="flex items-center gap-2 flex-wrap mt-2 text-xs">
+              <button v-show="showSkipIntro" @click="skipIntro" class="px-2.5 py-1.5 rounded-lg bg-accent hover:bg-red-600 text-white">跳过片头 ⏭</button>
+              <button v-show="showSkipOutro" @click="skipOutro" class="px-2.5 py-1.5 rounded-lg bg-accent hover:bg-red-600 text-white">跳过片尾 ⏭</button>
+              <span class="text-slate-400">片头片尾：</span>
+              <button @click="setIntroPoint" class="px-2 py-1 rounded border border-white/15 hover:bg-white/10 text-slate-200">设片头结束</button>
+              <button @click="setOutroPoint" class="px-2 py-1 rounded border border-white/15 hover:bg-white/10 text-slate-200">设片尾开始</button>
+              <button v-show="curSkip.intro || curSkip.outro" @click="clearSkipPoints" class="px-2 py-1 rounded border border-white/15 hover:bg-white/10 text-slate-200">清除</button>
+              <span v-if="curSkip.intro" class="text-accent">片头 {{ curSkip.intro }}s</span>
+              <span v-if="curSkip.outro" class="text-accent">片尾 {{ curSkip.outro }}s</span>
+            </div>
           </div>
           <div class="flex items-center gap-2 flex-wrap mt-2">
             <span class="text-xs text-slate-400">线路：</span>
@@ -273,7 +273,7 @@
     </div>
   </footer>
 </div>
-<script src="/app.js?v=9"></script>
+<script src="/app.js?v=10"></script>
 <script>
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', function () {
