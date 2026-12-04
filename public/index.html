@@ -23,7 +23,7 @@
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dplayer/dist/DPlayer.min.js"></script>
 <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
-<link rel="stylesheet" href="/style.css?v=20" />
+<link rel="stylesheet" href="/style.css?v=21" />
 <link rel="manifest" href="/manifest.json" />
 <meta name="theme-color" content="#e50914" />
 <link rel="apple-touch-icon" href="/icon-192.png" />
@@ -202,10 +202,10 @@
 
         <!-- 选集 -->
         <div class="mt-8">
-          <h3 class="text-lg font-semibold mb-3">选集 <span class="text-xs text-slate-500">({{ detail.episodes.length }})</span></h3>
-          <div v-if="detail.episodes.length===0" class="text-sm text-slate-500">暂无播放地址</div>
+          <h3 class="text-lg font-semibold mb-3">选集 <span class="text-xs text-slate-500">({{ (detail.episodes||[]).length }})</span></h3>
+          <div v-if="(detail.episodes||[]).length===0" class="text-sm text-slate-500">暂无播放地址</div>
           <div class="flex flex-wrap gap-2">
-            <button v-for="(ep, i) in detail.episodes" :key="i" @click="playFromDetail(i)"
+            <button v-for="(ep, i) in (detail.episodes||[])" :key="i" @click="playFromDetail(i)"
                     class="px-3 py-1.5 rounded-lg text-sm border min-w-[3.5rem] transition"
                     :class="(i<6) ? 'bg-white/5 border-white/10 hover:border-accent hover:text-accent' : 'bg-panel/50 border-white/5 hover:border-white/20'"
                     :title="ep.name">{{ ep.name }}</button>
@@ -222,7 +222,7 @@
           <div id="dplayer" class="w-full aspect-video rounded-xl overflow-hidden bg-black"></div>
           <div class="flex items-center justify-between gap-2 mt-3 mb-1">
             <h1 class="text-lg font-semibold truncate">{{ detail.vod_name }} <span class="text-sm text-slate-400">— {{ currentEpName }}</span></h1>
-            <button v-if="detail.episodes[curEp+1]" @click="playEp(curEp+1)" class="shrink-0 text-xs px-3 py-1.5 rounded-full bg-accent hover:bg-red-600">下一集 ▶</button>
+            <button v-if="(detail.episodes||[])[curEp+1]" @click="playEp(curEp+1)" class="shrink-0 text-xs px-3 py-1.5 rounded-full bg-accent hover:bg-red-600">下一集 ▶</button>
           </div>
           <div id="skip-bar-home">
             <div id="skip-bar" class="flex items-center gap-2 flex-wrap mt-2 text-xs">
@@ -250,7 +250,7 @@
         <div class="bg-panel/60 rounded-xl p-3 max-h-[70vh] overflow-y-auto no-scrollbar">
           <h3 class="text-sm font-semibold mb-2 sticky top-0 bg-panel/90 py-1">选集</h3>
           <div class="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-3 gap-1.5">
-            <button v-for="(ep,i) in detail.episodes" :key="i" @click="playEp(i)"
+            <button v-for="(ep,i) in (detail.episodes||[])" :key="i" @click="playEp(i)"
                     class="px-1 py-1.5 rounded text-xs border transition truncate"
                     :class="i===curEp ? 'bg-accent border-accent text-white' : 'border-white/10 hover:border-white/30'">
               {{ ep.name }}
@@ -270,7 +270,7 @@
     </div>
   </footer>
 </div>
-<script src="/app.js?v=20"></script>
+<script src="/app.js?v=21"></script>
 <script>
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', function () {

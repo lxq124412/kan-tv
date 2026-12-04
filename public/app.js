@@ -437,12 +437,16 @@ createApp({
     }
 
     function switchAltSource(a) {
+      if (!a || !a.episodes || !a.episodes.length) return;
       detail.value = a; curEp.value = 0;
       if (route.value.view === 'play') loadPlayer(a.episodes[0] && a.episodes[0].url);
     }
     function switchPlaySource(a) {
+      if (!a) return;
+      if (a.source === detail.value.source) return;
+      if (!a.episodes || !a.episodes.length) { showToast('该线路暂无可用地址'); return; }
       detail.value = a;
-      const idx = Math.min(curEp.value, Math.max(0, (a.episodes || []).length - 1));
+      const idx = Math.min(curEp.value, Math.max(0, a.episodes.length - 1));
       curEp.value = idx;
       loadPlayer(a.episodes[idx] && a.episodes[idx].url);
     }
