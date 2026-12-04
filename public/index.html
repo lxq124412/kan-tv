@@ -23,7 +23,7 @@
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dplayer/dist/DPlayer.min.js"></script>
 <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
-<link rel="stylesheet" href="/style.css?v=6" />
+<link rel="stylesheet" href="/style.css?v=7" />
 <link rel="manifest" href="/manifest.json" />
 <meta name="theme-color" content="#e50914" />
 <link rel="apple-touch-icon" href="/icon-192.png" />
@@ -217,7 +217,11 @@
       <div v-if="!detail" class="text-center py-20 text-slate-500">加载中…</div>
       <div v-else class="grid grid-cols-1 lg:grid-cols-[1fr_320px] gap-4">
         <div>
-          <div id="dplayer" class="w-full aspect-video rounded-xl overflow-hidden bg-black"></div>
+          <div class="relative">
+            <div id="dplayer" class="w-full aspect-video rounded-xl overflow-hidden bg-black"></div>
+            <button v-if="showSkipIntro" @click="skipIntro" class="absolute right-3 top-3 z-20 px-3 py-1.5 rounded-lg bg-black/75 hover:bg-accent text-white text-xs">跳过片头 ⏭</button>
+            <button v-if="showSkipOutro" @click="skipOutro" class="absolute right-3 bottom-16 z-20 px-3 py-1.5 rounded-lg bg-black/75 hover:bg-accent text-white text-xs">跳过片尾 ⏭</button>
+          </div>
           <div class="flex items-center justify-between mt-3 mb-1">
             <h1 class="text-lg font-semibold truncate">{{ detail.vod_name }} <span class="text-sm text-slate-400">— {{ currentEpName }}</span></h1>
             <button v-if="detail.episodes[curEp+1]" @click="playEp(curEp+1)" class="text-xs px-3 py-1.5 rounded-full bg-accent hover:bg-red-600">下一集 ▶</button>
@@ -230,7 +234,8 @@
                     :class="a.source===detail.source ? 'bg-accent border-accent text-white' : 'border-white/15 hover:bg-white/10'">
               {{ a.sourceName }}
             </button>
-            <span v-if="playerError" class="text-xs text-yellow-400">当前线路播放失败，已尝试切换</span>
+            <span v-if="playerError" class="text-xs text-yellow-400">当前线路播放失败</span>
+            <button v-if="playerError" @click="retryPlay" class="px-3 py-1 rounded-full text-xs bg-accent hover:bg-red-600">重试</button>
           </div>
         </div>
         <div class="bg-panel/60 rounded-xl p-3 max-h-[70vh] overflow-y-auto no-scrollbar">
@@ -256,7 +261,7 @@
     </div>
   </footer>
 </div>
-<script src="/app.js?v=6"></script>
+<script src="/app.js?v=7"></script>
 <script>
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', function () {

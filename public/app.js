@@ -83,6 +83,12 @@ createApp({
     // 详情 / 播放
     const detail = ref(null);
     const altSources = ref([]);
+    const playTime = ref(0);
+    const playDuration = ref(0);
+    const SKIP_INTRO_SEC = 90;
+    const SKIP_OUTRO_SEC = 90;
+    const showSkipIntro = computed(() => playDuration.value > SKIP_INTRO_SEC + 10 && playTime.value > 1 && playTime.value < SKIP_INTRO_SEC);
+    const showSkipOutro = computed(() => playDuration.value > 0 && playDuration.value - playTime.value < SKIP_OUTRO_SEC && playDuration.value - playTime.value > 3);
     const altLoading = ref(false);
     const curEp = ref(0);
     const playerError = ref(false);
@@ -98,9 +104,9 @@ createApp({
       enableWorker: true,
       lowLatencyMode: false,
       backBufferLength: 30,          // 只保留 30 秒已播缓冲，及时释放内存
-      maxBufferLength: 30,           // 前台最多缓存 30 秒
-      maxMaxBufferLength: 60,
-      maxBufferSize: 30 * 1000 * 1000,
+      maxBufferLength: 45,           // 前台缓存 45 秒，抗网络抖动
+      maxMaxBufferLength: 90,
+      maxBufferSize: 45 * 1000 * 1000,
       maxBufferHole: 0.5,
       startLevel: -1,
       capLevelToPlayerSize: true,    // 按播放器尺寸限制码率，手机端更稳
@@ -278,7 +284,7 @@ createApp({
       try {
         const data = await api('/api/list?source=all&pg=1&wd=' + encodeURIComponent(title));
         const candidates = (data.list || []).filter((x) => x.source !== excludeSource && (x.vod_name || '').trim() === (title || '').trim());
-        const picked = candidates.slice(0, 3);
+        const picked = candidates.slice(0, 5);
         const details = await Promise.allSettled(picked.map((c) => api('/api/detail?source=' + c.source + '&ids=' + c.vod_id)));
         altSources.value = details.map((r) => (r.status === 'fulfilled' && r.value.code === 1 ? r.value.data : null)).filter(Boolean);
       } catch (e) { /* ignore */ }
@@ -297,7 +303,7 @@ createApp({
     }
 
     // 播放器
-    function destroyPlayer() { clearTimeout(watchdog); if (dp) { try { dp.destroy(); } catch (e) {} dp = null; } }
+    function destroyPlayer() { clearTimeout(watchdog); playTime.value = 0; playDuration.value = 0; if (dp) { try { dp.destroy(); } catch (e) {} dp = null; } }
 
     function createDp(videoUrl) {
       nextTick(() => {
@@ -322,10 +328,12 @@ createApp({
           const markOk = () => { ok = true; clearTimeout(watchdog); };
           const v = dp.video;
           if (v) {
-            v.addEventListener('loadedmetadata', markOk, { once: true });
+            v.addEventListener('loadedmetadata', () => { markOk(); playDuration.value = isFinite(v.duration) ? v.duration : 0; }, { once: true });
             v.addEventListener('canplay', markOk, { once: true });
+            v.addEventListener('timeupdate', () => { playTime.value = v.currentTime || 0; });
+            v.addEventListener('durationchange', () => { playDuration.value = isFinite(v.duration) ? v.duration : 0; });
           }
-          watchdog = setTimeout(() => { if (!ok && dp) onPlayerError(); }, 15000);
+          watchdog = setTimeout(() => { if (!ok && dp) onPlayerError(); }, 20000);
         } catch (e) { onPlayerError(); }
       });
     }
@@ -423,6 +431,20 @@ createApp({
       location.hash = '/play/' + d.source + '/' + d.vod_id + '/' + i;
     }
 
+    function skipIntro() { if (dp) { dp.seek(SKIP_INTRO_SEC); showToast('已跳过片头'); } }
+    function skipOutro() {
+      const d = detail.value;
+      if (d && d.episodes && d.episodes[curEp.value + 1]) { playEp(curEp.value + 1); return; }
+      if (dp && playDuration.value > 0) dp.seek(Math.max(0, playDuration.value - 0.5));
+    }
+    function retryPlay() {
+      if (!curPlayUrl) return;
+      playerError.value = false;
+      errorTries = 0;
+      proxyTried = false;
+      loadPlayer(curPlayUrl);
+    }
+
     // 历史 / 收藏
     function saveHistory(d, epIdx) {
       const rec = {
@@ -513,6 +535,7 @@ createApp({
       feedList, feedLoading, curPage, feedPageCount, pageButtons,
       subCats, curSub, selectSub, gotoPage, prevPage, nextPage,
       detail, altSources, altLoading, curEp, playerError, currentEpName,
+      playTime, playDuration, showSkipIntro, showSkipOutro, skipIntro, skipOutro, retryPlay,
       doSearch, openDetail, playFromDetail, playEp,
       toggleFav, isFav, switchAltSource, switchPlaySource,
       history, favorites,
