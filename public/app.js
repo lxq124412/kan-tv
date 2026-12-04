@@ -106,19 +106,20 @@ createApp({
       enableWorker: true,
       lowLatencyMode: false,
       backBufferLength: 30,          // 只保留 30 秒已播缓冲，及时释放内存
-      maxBufferLength: 45,           // 前台缓存 45 秒，抗网络抖动
-      maxMaxBufferLength: 90,
-      maxBufferSize: 45 * 1000 * 1000,
-      maxBufferHole: 0.5,
+      maxBufferLength: 60,           // 前台缓存 60 秒，抗分片延迟
+      maxMaxBufferLength: 180,
+      maxBufferSize: 60 * 1000 * 1000,
+      maxBufferHole: 1,
+      highBufferWatchdogPeriod: 1,   // 卡顿检测更快，及时恢复
       startLevel: -1,
       capLevelToPlayerSize: true,    // 按播放器尺寸限制码率，手机端更稳
       manifestLoadingMaxRetry: 6,
       manifestLoadingRetryDelay: 800,
       levelLoadingMaxRetry: 6,
       levelLoadingRetryDelay: 800,
-      fragLoadingMaxRetry: 6,
-      fragLoadingRetryDelay: 800,
-      fragLoadingTimeOut: 30000,
+      fragLoadingMaxRetry: 8,
+      fragLoadingRetryDelay: 600,
+      fragLoadingTimeOut: 40000,
     };
 
     // 历史 / 收藏
