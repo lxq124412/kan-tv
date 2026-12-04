@@ -87,14 +87,17 @@ class SegPrefetchLoader {
   load(context, config, callbacks) {
     const url = context.url;
     const t0 = performance.now();
-    const hit = SEG_CACHE.get(url);
-    if (hit) {
-      this.stats.loaded = hit.byteLength;
-      this.stats.total = hit.byteLength;
-      this.stats.loading = { start: t0, first: t0, end: performance.now() };
-      callbacks.onSuccess({ url, data: hit.slice(0) }, this.stats, context, null);
-      segPrefetchAround(url);
-      return;
+    const isText = context.responseType !== 'arraybuffer';
+    if (!isText) {
+      const hit = SEG_CACHE.get(url);
+      if (hit) {
+        this.stats.loaded = hit.byteLength;
+        this.stats.total = hit.byteLength;
+        this.stats.loading = { start: t0, first: t0, end: performance.now() };
+        callbacks.onSuccess({ url, data: hit.slice(0) }, this.stats, context, null);
+        segPrefetchAround(url);
+        return;
+      }
     }
     this.ctrl = new AbortController();
     const signal = this.ctrl.signal;
@@ -103,16 +106,16 @@ class SegPrefetchLoader {
         if (!r.ok) throw new Error('HTTP ' + r.status);
         const cl = r.headers.get('content-length');
         if (cl) this.stats.total = +cl;
-        return r.arrayBuffer();
+        return isText ? r.text() : r.arrayBuffer();
       })
-      .then((buf) => {
+      .then((data) => {
         const now = performance.now();
-        this.stats.loaded = buf.byteLength;
-        this.stats.total = this.stats.total || buf.byteLength;
+        this.stats.loaded = isText ? data.length : data.byteLength;
+        this.stats.total = this.stats.total || this.stats.loaded;
         this.stats.loading = { start: t0, first: t0, end: now };
-        segPut(url, buf);
-        callbacks.onSuccess({ url, data: buf }, this.stats, context, null);
-        segPrefetchAround(url);
+        if (!isText) segPut(url, data);
+        callbacks.onSuccess({ url, data }, this.stats, context, null);
+        if (!isText) segPrefetchAround(url);
       })
       .catch((err) => {
         if (err && err.name === 'AbortError') return;
