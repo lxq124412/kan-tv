@@ -85,10 +85,12 @@ createApp({
     const altSources = ref([]);
     const playTime = ref(0);
     const playDuration = ref(0);
-    const SKIP_INTRO_SEC = 90;
-    const SKIP_OUTRO_SEC = 90;
-    const showSkipIntro = computed(() => playDuration.value > SKIP_INTRO_SEC + 10 && playTime.value > 1 && playTime.value < SKIP_INTRO_SEC);
-    const showSkipOutro = computed(() => playDuration.value > 0 && playDuration.value - playTime.value < SKIP_OUTRO_SEC && playDuration.value - playTime.value > 3);
+    // 每部剧单独记忆片头/片尾，按 source:vod_id 存在浏览器本地
+    const skipCfgMap = ref((() => { try { return JSON.parse(localStorage.getItem('tv_skip_cfg') || '{}'); } catch (e) { return {}; } })());
+    const skipKey = computed(() => { const d = detail.value; return d ? (d.source + ':' + d.vod_id) : ''; });
+    const curSkip = computed(() => skipCfgMap.value[skipKey.value] || { intro: 0, outro: 0 });
+    const showSkipIntro = computed(() => curSkip.value.intro > 0 && playTime.value > 1 && playTime.value < curSkip.value.intro - 1);
+    const showSkipOutro = computed(() => curSkip.value.outro > 0 && playDuration.value > 0 && playDuration.value - playTime.value < curSkip.value.outro && playDuration.value - playTime.value > 2);
     const altLoading = ref(false);
     const curEp = ref(0);
     const playerError = ref(false);
@@ -431,11 +433,33 @@ createApp({
       location.hash = '/play/' + d.source + '/' + d.vod_id + '/' + i;
     }
 
-    function skipIntro() { if (dp) { dp.seek(SKIP_INTRO_SEC); showToast('已跳过片头'); } }
+    function skipIntro() { if (dp && curSkip.value.intro > 0) dp.seek(curSkip.value.intro); }
     function skipOutro() {
       const d = detail.value;
       if (d && d.episodes && d.episodes[curEp.value + 1]) { playEp(curEp.value + 1); return; }
       if (dp && playDuration.value > 0) dp.seek(Math.max(0, playDuration.value - 0.5));
+    }
+    function setIntroPoint() {
+      if (!dp || !skipKey.value) return;
+      const t = Math.floor((dp.video && dp.video.currentTime) || 0);
+      skipCfgMap.value = { ...skipCfgMap.value, [skipKey.value]: { ...(skipCfgMap.value[skipKey.value] || {}), intro: t } };
+      localStorage.setItem('tv_skip_cfg', JSON.stringify(skipCfgMap.value));
+      showToast('已记住本剧片头：前 ' + t + ' 秒');
+    }
+    function setOutroPoint() {
+      if (!dp || !skipKey.value || !playDuration.value) return;
+      const left = Math.max(1, Math.floor(playDuration.value - ((dp.video && dp.video.currentTime) || 0)));
+      skipCfgMap.value = { ...skipCfgMap.value, [skipKey.value]: { ...(skipCfgMap.value[skipKey.value] || {}), outro: left } };
+      localStorage.setItem('tv_skip_cfg', JSON.stringify(skipCfgMap.value));
+      showToast('已记住本剧片尾：最后 ' + left + ' 秒');
+    }
+    function clearSkipPoints() {
+      if (!skipKey.value) return;
+      const m = { ...skipCfgMap.value };
+      delete m[skipKey.value];
+      skipCfgMap.value = m;
+      localStorage.setItem('tv_skip_cfg', JSON.stringify(m));
+      showToast('已清除本剧的片头片尾设置');
     }
     function retryPlay() {
       if (!curPlayUrl) return;
@@ -536,6 +560,7 @@ createApp({
       subCats, curSub, selectSub, gotoPage, prevPage, nextPage,
       detail, altSources, altLoading, curEp, playerError, currentEpName,
       playTime, playDuration, showSkipIntro, showSkipOutro, skipIntro, skipOutro, retryPlay,
+      curSkip, setIntroPoint, setOutroPoint, clearSkipPoints,
       doSearch, openDetail, playFromDetail, playEp,
       toggleFav, isFav, switchAltSource, switchPlaySource,
       history, favorites,
