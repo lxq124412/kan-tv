@@ -206,6 +206,10 @@ createApp({
     const altSources = ref([]);
     const playTime = ref(0);
     const playDuration = ref(0);
+    const playRate = ref(Number(localStorage.getItem('tv_rate') || 1));
+    let resumeTarget = 0;
+    let autoNextTimer = null;
+    let lastSaveTs = 0;
     // 每部剧单独记忆片头/片尾，按 source:vod_id 存在浏览器本地
     const skipCfgMap = ref((() => { try { return JSON.parse(localStorage.getItem('tv_skip_cfg') || '{}'); } catch (e) { return {}; } })());
     const skipKey = computed(() => { const d = detail.value; return d ? (d.source + ':' + d.vod_id) : ''; });
@@ -469,10 +473,30 @@ createApp({
           const markOk = () => { ok = true; clearTimeout(watchdog); };
           const v = dp.video;
           if (v) {
-            v.addEventListener('loadedmetadata', () => { markOk(); playDuration.value = isFinite(v.duration) ? v.duration : 0; }, { once: true });
+            v.addEventListener('loadedmetadata', () => {
+              markOk();
+              playDuration.value = isFinite(v.duration) ? v.duration : 0;
+              try { v.playbackRate = playRate.value; } catch (e) {}
+              if (resumeTarget > 5) {
+                try { v.currentTime = resumeTarget; } catch (e) {}
+                showToast('已续播到 ' + fmtTime(resumeTarget));
+                resumeTarget = 0;
+              }
+            }, { once: true });
             v.addEventListener('canplay', markOk, { once: true });
-            v.addEventListener('timeupdate', () => { playTime.value = v.currentTime || 0; });
+            v.addEventListener('timeupdate', () => {
+              playTime.value = v.currentTime || 0;
+              if (Date.now() - lastSaveTs > 10000) { lastSaveTs = Date.now(); saveProgress(); }
+            });
             v.addEventListener('durationchange', () => { playDuration.value = isFinite(v.duration) ? v.duration : 0; });
+            v.addEventListener('ended', () => {
+              const d = detail.value;
+              if (d && d.episodes && d.episodes[curEp.value + 1]) {
+                showToast('即将播放下一集…');
+                clearTimeout(autoNextTimer);
+                autoNextTimer = setTimeout(() => playEp(curEp.value + 1), 1500);
+              }
+            });
           }
           watchdog = setTimeout(() => { if (!ok && dp) onPlayerError(); }, 20000);
         } catch (e) { onPlayerError(); }
@@ -484,6 +508,8 @@ createApp({
       playerError.value = false;
       curPlayUrl = url;
       proxyTried = false;
+      resumeTarget = 0;
+      clearTimeout(autoNextTimer);
       destroyPlayer();
       // 源站 m3u8 / ts / AES key 均返回 Access-Control-Allow-Origin: *，优先直连
       // 走代理会破坏相对路径的 base URL（尤其 enc.key），导致无法解密、一直加载
@@ -610,12 +636,15 @@ createApp({
 
     // 历史 / 收藏
     function saveHistory(d, epIdx) {
+      const old = history.value.find((x) => x.source === d.source && String(x.ids) === String(d.vod_id));
+      const keepSec = old && Number(old.ep) === Number(epIdx) ? (old.sec || 0) : 0;
       const rec = {
         source: d.source, ids: d.vod_id, vod_id: d.vod_id,
         vod_name: d.vod_name, vod_pic: d.vod_pic,
         type_name: d.type_name, category: d.category, sourceName: d.sourceName,
         vod_remarks: d.vod_remarks,
         ep: epIdx, epName: (d.episodes[epIdx] && d.episodes[epIdx].name) || '',
+        sec: keepSec,
         time: Date.now(),
       };
       let arr = history.value.filter((x) => !(x.source === d.source && x.ids === d.vod_id));
@@ -624,8 +653,38 @@ createApp({
       history.value = arr;
       localStorage.setItem('tv_history', JSON.stringify(arr));
     }
-    function isFav(d) { return favorites.value.some((x) => x.source === d.source && x.ids === d.vod_id); }
-    function toggleFav(d) {
+    function fmtTime(s) {
+      s = Math.max(0, Math.floor(s));
+      const m = Math.floor(s / 60);
+      const ss = s % 60;
+      return m + ':' + (ss < 10 ? '0' : '') + ss;
+    }
+    function saveProgress() {
+      const d = detail.value;
+      if (!d || !dp || !dp.video) return;
+      const t = Math.floor(dp.video.currentTime || 0);
+      if (t < 5) return;
+      const arr = history.value.slice();
+      const i = arr.findIndex((x) => x.source === d.source && String(x.ids) === String(d.vod_id));
+      if (i < 0) return;
+      arr[i] = { ...arr[i], ep: curEp.value, sec: t, time: Date.now() };
+      history.value = arr;
+      localStorage.setItem('tv_history', JSON.stringify(arr));
+    }
+    function tryResume(d, idx) {
+      if (!d) return;
+      const rec = history.value.find((x) => x.source === d.source && String(x.ids) === String(d.vod_id));
+      resumeTarget = (rec && Number(rec.ep) === Number(idx) && rec.sec && rec.sec > 30) ? rec.sec : 0;
+    }
+    const RATE_STEPS = [1, 1.25, 1.5, 2, 0.75];
+    function cycleRate() {
+      const i = RATE_STEPS.indexOf(playRate.value);
+      playRate.value = RATE_STEPS[(i + 1) % RATE_STEPS.length];
+      localStorage.setItem('tv_rate', String(playRate.value));
+      if (dp && dp.video) { try { dp.video.playbackRate = playRate.value; } catch (e) {} }
+      showToast('播放速度 ' + playRate.value + 'x');
+    }
+    function isFav(d) { return favorites.value.some((x) => x.source === d.source && x.ids === d.vod_id); }    function toggleFav(d) {
       if (isFav(d)) {
         favorites.value = favorites.value.filter((x) => !(x.source === d.source && x.ids === d.vod_id));
         showToast('已取消收藏');
@@ -650,6 +709,7 @@ createApp({
         const idx = Math.min(Number.isInteger(r.ep) ? r.ep : 0, Math.max(0, detail.value.episodes.length - 1));
         curEp.value = idx;
         loadPlayer(detail.value.episodes[idx] && detail.value.episodes[idx].url);
+        tryResume(detail.value, idx);
         return;
       }
       detail.value = null; altSources.value = [];
@@ -663,6 +723,7 @@ createApp({
           curEp.value = idx;
           saveHistory(data.data, idx);
           loadPlayer(data.data.episodes[idx] && data.data.episodes[idx].url);
+          tryResume(data.data, idx);
         } else showToast('加载失败');
       } catch (e) { showToast('加载失败'); }
     }
@@ -706,6 +767,7 @@ createApp({
       subCats, curSub, selectSub, gotoPage, prevPage, nextPage,
       detail, altSources, altLoading, curEp, playerError, currentEpName,
       playTime, playDuration, showSkipIntro, showSkipOutro, skipIntro, skipOutro, retryPlay,
+      playRate, cycleRate,
       curSkip, setIntroPoint, setOutroPoint, clearSkipPoints, goBack,
       doSearch, openDetail, playFromDetail, playEp,
       toggleFav, isFav, switchAltSource, switchPlaySource,
