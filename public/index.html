@@ -23,7 +23,7 @@
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dplayer/dist/DPlayer.min.js"></script>
 <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
-<link rel="stylesheet" href="/style.css?v=8" />
+<link rel="stylesheet" href="/style.css?v=9" />
 <link rel="manifest" href="/manifest.json" />
 <meta name="theme-color" content="#e50914" />
 <link rel="apple-touch-icon" href="/icon-192.png" />
@@ -157,6 +157,7 @@
     <section v-else-if="route.view==='detail'">
       <div v-if="!detail" class="text-center py-20 text-slate-500">加载中…</div>
       <div v-else>
+        <button @click="goBack" class="mb-3 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-sm">← 返回</button>
         <div class="relative rounded-2xl overflow-hidden mb-6 h-48 sm:h-64 md:h-80">
           <img :src="proxyImg(detail.vod_pic)" class="w-full h-full object-cover blur-sm scale-110 opacity-50" referrerpolicy="no-referrer"
                onerror="this.style.display='none'" />
@@ -222,9 +223,12 @@
             <button v-if="showSkipIntro" @click="skipIntro" class="absolute right-3 top-3 z-20 px-3 py-1.5 rounded-lg bg-black/75 hover:bg-accent text-white text-xs">跳过片头 ⏭</button>
             <button v-if="showSkipOutro" @click="skipOutro" class="absolute right-3 bottom-16 z-20 px-3 py-1.5 rounded-lg bg-black/75 hover:bg-accent text-white text-xs">跳过片尾 ⏭</button>
           </div>
-          <div class="flex items-center justify-between mt-3 mb-1">
-            <h1 class="text-lg font-semibold truncate">{{ detail.vod_name }} <span class="text-sm text-slate-400">— {{ currentEpName }}</span></h1>
-            <button v-if="detail.episodes[curEp+1]" @click="playEp(curEp+1)" class="text-xs px-3 py-1.5 rounded-full bg-accent hover:bg-red-600">下一集 ▶</button>
+          <div class="flex items-center justify-between gap-2 mt-3 mb-1">
+            <div class="flex items-center gap-2 min-w-0">
+              <button @click="goBack" class="shrink-0 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-sm">← 返回</button>
+              <h1 class="text-lg font-semibold truncate">{{ detail.vod_name }} <span class="text-sm text-slate-400">— {{ currentEpName }}</span></h1>
+            </div>
+            <button v-if="detail.episodes[curEp+1]" @click="playEp(curEp+1)" class="shrink-0 text-xs px-3 py-1.5 rounded-full bg-accent hover:bg-red-600">下一集 ▶</button>
           </div>
           <div class="flex items-center gap-2 flex-wrap mt-2 text-xs text-slate-400">
             <span>片头片尾：</span>
@@ -269,7 +273,7 @@
     </div>
   </footer>
 </div>
-<script src="/app.js?v=8"></script>
+<script src="/app.js?v=9"></script>
 <script>
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', function () {

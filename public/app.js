@@ -550,7 +550,14 @@ createApp({
       else if (r.view === 'play') loadPlay();
     }, { immediate: true });
 
-    window.addEventListener('hashchange', () => { route.value = parseHash(); window.scrollTo(0, 0); });
+    let internalNav = 0;
+    window.addEventListener('hashchange', () => { internalNav++; route.value = parseHash(); window.scrollTo(0, 0); });
+    function goBack() {
+      const r = route.value;
+      if (internalNav > 0 && window.history.length > 1) { window.history.back(); return; }
+      if (r.view === 'play') { location.hash = '/detail/' + r.source + '/' + r.ids; return; }
+      location.hash = '/';
+    }
     onUnmounted(() => destroyPlayer());
 
     return {
@@ -560,7 +567,7 @@ createApp({
       subCats, curSub, selectSub, gotoPage, prevPage, nextPage,
       detail, altSources, altLoading, curEp, playerError, currentEpName,
       playTime, playDuration, showSkipIntro, showSkipOutro, skipIntro, skipOutro, retryPlay,
-      curSkip, setIntroPoint, setOutroPoint, clearSkipPoints,
+      curSkip, setIntroPoint, setOutroPoint, clearSkipPoints, goBack,
       doSearch, openDetail, playFromDetail, playEp,
       toggleFav, isFav, switchAltSource, switchPlaySource,
       history, favorites,
