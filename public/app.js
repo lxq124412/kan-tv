@@ -247,7 +247,6 @@ createApp({
       fragLoadingMaxRetry: 8,
       fragLoadingRetryDelay: 600,
       fragLoadingTimeOut: 40000,
-      loader: SegPrefetchLoader,
     };
 
     // 历史 / 收藏
@@ -455,7 +454,6 @@ createApp({
       nextTick(() => {
         const el = document.getElementById('dplayer');
         if (!el) return;
-        if (/m3u8/i.test(videoUrl)) segLoadList(videoUrl);
         try {
           dp = new DPlayer({
             container: el,
