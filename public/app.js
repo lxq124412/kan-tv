@@ -881,6 +881,77 @@ createApp({
       localStorage.setItem('tv_fav', JSON.stringify(favorites.value));
     }
 
+    // ===== 自动选线：测各线路首片的下载速度，明显更快就切过去 =====
+    async function probeSourceSpeed(d, epIdx) {
+      try {
+        const eps = d.episodes || [];
+        const ep = eps[Math.min(Math.max(0, epIdx), eps.length - 1)];
+        if (!ep || !ep.url) return 0;
+        const pl = await fetch(ep.url, { cache: 'no-store' });
+        if (!pl.ok) return 0;
+        let text = await pl.text();
+        let base = ep.url;
+        if (/#EXT-X-STREAM-INF/i.test(text)) {
+          const ls = text.split('\n').map((s) => s.trim());
+          const si = ls.findIndex((l) => /^#EXT-X-STREAM-INF/i.test(l));
+          let sub = '';
+          for (let i = si + 1; i < ls.length; i++) {
+            if (ls[i] && !ls[i].startsWith('#')) { sub = ls[i]; break; }
+          }
+          if (!sub) return 0;
+          base = new URL(sub, ep.url).href;
+          const r2 = await fetch(base, { cache: 'no-store' });
+          if (!r2.ok) return 0;
+          text = await r2.text();
+        }
+        let seg = '';
+        for (const l of text.split('\n')) { const s = l.trim(); if (s && !s.startsWith('#')) { seg = s; break; } }
+        if (!seg) return 0;
+        const segUrl = new URL(seg, base).href;
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 4000);
+        const t0 = performance.now();
+        const r = await fetch(segUrl, { headers: { Range: 'bytes=0-262143' }, signal: ctrl.signal, cache: 'no-store' });
+        const buf = await r.arrayBuffer();
+        clearTimeout(timer);
+        return buf.byteLength / Math.max(1, performance.now() - t0);
+      } catch (e) { return 0; }
+    }
+    // 先照常开播，再在后台测速；只有新线路快 1.3 倍以上才自动切，并从当前位置续播
+    async function autoUpgradeLine(base, idx, altP) {
+      try {
+        const key = 'tv_line:' + (base.vod_name || base.vod_id);
+        const cached = sessionStorage.getItem(key);
+        if (cached && cached !== base.source) {
+          const hit = altSources.value.find((x) => x.source === cached);
+          if (hit && hit.episodes && hit.episodes.length) {
+            resumeTarget = (dp && dp.video && dp.video.currentTime) || 0;
+            detail.value = hit;
+            curEp.value = Math.min(idx, hit.episodes.length - 1);
+            showToast('已切换到更快的线路：' + (hit.sourceName || hit.source));
+            loadPlayer(hit.episodes[curEp.value].url);
+            return;
+          }
+        }
+        if (cached) return;
+        await Promise.race([altP, new Promise((r) => setTimeout(r, 6000))]);
+        const cands = [base].concat(altSources.value.filter((x) => x && x.source !== base.source && x.episodes && x.episodes.length));
+        if (cands.length < 2) return;
+        const sp = await Promise.all(cands.map((c) => probeSourceSpeed(c, idx)));
+        let bi = 0;
+        for (let i = 1; i < sp.length; i++) if (sp[i] > sp[bi] * 1.3) bi = i;
+        sessionStorage.setItem(key, cands[bi].source);
+        if (bi > 0) {
+          const best = cands[bi];
+          resumeTarget = (dp && dp.video && dp.video.currentTime) || 0;
+          detail.value = best;
+          curEp.value = Math.min(idx, best.episodes.length - 1);
+          showToast('已切换到更快的线路：' + (best.sourceName || best.source));
+          loadPlayer(best.episodes[curEp.value].url);
+        }
+      } catch (e) {}
+    }
+
     // 播放页
     async function loadPlay() {
       const r = route.value;
@@ -899,12 +970,13 @@ createApp({
         const data = await api('/api/detail?source=' + r.source + '&ids=' + r.ids);
         if (data.code === 1) {
           detail.value = data.data;
-          findAltSources(data.data.vod_name, r.source);
+          const altP = findAltSources(data.data.vod_name, r.source);
           const idx = Math.min(curEp.value, Math.max(0, data.data.episodes.length - 1));
           curEp.value = idx;
           saveHistory(data.data, idx);
           loadPlayer(data.data.episodes[idx] && data.data.episodes[idx].url);
           tryResume(data.data, idx);
+          autoUpgradeLine(data.data, idx, altP);
         } else showToast('加载失败');
       } catch (e) { showToast('加载失败'); }
     }
