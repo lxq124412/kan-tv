@@ -1,21 +1,6 @@
 /* 看电视 - 前端逻辑（Vue3 SPA，hash 路由） */
 const { createApp, ref, reactive, computed, onMounted, onUnmounted, nextTick, watch } = Vue;
 
-// 可选分片代理（Cloudflare Worker 等）。访问一次 ?proxy=https://xxx.workers.dev 即可长期生效
-const SEG_PROXY = (() => {
-  let v = '';
-  try { v = localStorage.getItem('tv_seg_proxy') || ''; } catch (e) {}
-  const m = (location.search + location.hash).match(/[?&]proxy=([^&#]+)/);
-  if (m) {
-    try { v = decodeURIComponent(m[1]); localStorage.setItem('tv_seg_proxy', v); } catch (e) {}
-  }
-  return v ? v.replace(/\/+$/, '') : '';
-})();
-function segUrl(u) {
-  if (!SEG_PROXY || !/^https?:\/\//i.test(u)) return u;
-  return SEG_PROXY + (SEG_PROXY.indexOf('?') >= 0 ? '&' : '?') + 'url=' + encodeURIComponent(u);
-}
-
 /* ===== 分片下载：hls.js 一次只请求一片，我们在「片内」用 HTTP Range 多路并发 =====
  * 不做跨片预取：预取一旦卡住会占住连接、拖死 hls.js 的正常加载。 */
 const SEG_CACHE = new Map();        // url -> ArrayBuffer（已下载完的分片，回看时可直接命中）
@@ -130,7 +115,7 @@ class SegRangeLoader {
     stats.loading.start = t0;
     const ctrl = this.ctrl = new AbortController();
     const timer = setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, (config && config.fragLoadingTimeOut) || 40000);
-    fetch(segUrl(url), { signal: ctrl.signal, cache: 'default' })
+    fetch(url, { signal: ctrl.signal, cache: 'default' })
       .then((r) => { if (!r.ok && r.status !== 206) throw new Error('HTTP ' + r.status); return r.arrayBuffer(); })
       .then((buf) => {
         clearTimeout(timer);
@@ -221,7 +206,7 @@ class SegRangeLoader {
       let lastErr = null;
       for (let attempt = 0; attempt < 3; attempt++) {
         try {
-          return await fetch(segUrl(url), opts);
+          return await fetch(url, opts);
         } catch (err) {
           if (err && err.name === 'AbortError') throw err;
           lastErr = err;
