@@ -72,7 +72,9 @@ class SegRangeLoader {
       this._emit(hit, 1, url, context, callbacks);
       return;
     }
-    this._rangeLoad(url, config, callbacks, context);
+    // 实测：源站按 IP 限总带宽，多路并发最多只快 1.3 倍，却经常引发 416/不完整分片。
+    // 因此分片统一走单次完整 GET（稳定优先），多线程仅保留代码备查。
+    this._fullLoad(context, config, callbacks);
   }
   // 命中缓存后异步回调（同步回调会打乱 hls.js 内部状态）
   _emit(buf, chunks, url, context, callbacks) {
@@ -186,8 +188,8 @@ class SegRangeLoader {
       SEG_STAT.last = (err && err.message) || String(err);
       if (callbacks.onError) callbacks.onError({ code: 0, text: (err && err.message) || 'network', type: 'networkError' }, context, null, stats);
     };
-    const fetchRange = async (s, e) => {
-      const opts = { signal, cache: 'default', headers: { Range: 'bytes=' + s + '-' + e } };
+    const fetchRange = async (s, e, bypassCache) => {
+      const opts = { signal, cache: bypassCache ? 'no-store' : 'default', headers: { Range: 'bytes=' + s + '-' + e } };
       let lastErr = null;
       for (let attempt = 0; attempt < 3; attempt++) {
         try {
@@ -204,7 +206,8 @@ class SegRangeLoader {
 
     (async () => {
       // 先用 1 字节探测：既能确认支持 Range，也能从 Content-Range 拿到文件总大小
-      const probe = await fetchRange(0, 0);
+      // 探测必须绕过浏览器缓存：缓存命中会直接返回 200 整片，导致误判为「不支持 Range」
+      const probe = await fetchRange(0, 0, true);
       if (done) return;
       if (probe.status === 200) { // 服务端忽略 Range，直接返回了整片
         const b = await probe.arrayBuffer();
