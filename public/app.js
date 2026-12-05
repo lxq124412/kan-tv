@@ -332,9 +332,9 @@ createApp({
       enableWorker: true,
       lowLatencyMode: false,
       backBufferLength: 30,          // 只保留 30 秒已播缓冲，及时释放内存
-      maxBufferLength: 30,           // 前台缓存 30 秒（跳转后不会白下载太多）
-      maxMaxBufferLength: 45,        // 带宽再好也只缓冲 45 秒
-      maxBufferSize: 30 * 1000 * 1000,
+      maxBufferLength: 60,           // 前台缓存 60 秒，抗分片延迟
+      maxMaxBufferLength: 180,
+      maxBufferSize: 60 * 1000 * 1000,
       maxBufferHole: 1,
       highBufferWatchdogPeriod: 1,   // 卡顿检测更快，及时恢复
       startLevel: -1,
