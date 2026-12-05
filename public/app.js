@@ -1,28 +1,19 @@
 /* 看电视 - 前端逻辑（Vue3 SPA，hash 路由） */
 const { createApp, ref, reactive, computed, onMounted, onUnmounted, nextTick, watch } = Vue;
 
-/* ===== 分片并发下载：单分片内部用 HTTP Range 多路并行，配合预取 ===== */
 /* ===== 分片下载：hls.js 一次只请求一片，我们在「片内」用 HTTP Range 多路并发 =====
- * 另外在缓冲不足时，向后预取 1~2 片，让正常播放也能持续高速下载。 */
-const SEG_CACHE = new Map();        // url -> ArrayBuffer（已下载完的分片）
-const SEG_PENDING = new Map();      // url -> Promise<ArrayBuffer>（正在下载）
-const SEG_LIST = [];                // 当前播放列表 [{url, start}]
+ * 不做跨片预取：预取一旦卡住会占住连接、拖死 hls.js 的正常加载。 */
+const SEG_CACHE = new Map();        // url -> ArrayBuffer（已下载完的分片，回看时可直接命中）
 const SEG_CACHE_MAX = 16;           // 最多缓存 16 片
 const SEG_RANGE_CHUNK = 1024 * 1024; // 每个 Range 请求 1MB
 const SEG_RANGE_PARTS = 4;          // 同时并发 4 个 Range 请求
 const SEG_RANGE_MAX = 16;           // 单片最多 16 个分块（16MB），防止异常超大文件
-const SEG_LOW_WATER = 20;           // 剩余缓冲低于 20 秒才预取
-const SEG_PREFETCH = 2;             // 预取后面 2 片
-const SEG_STAT = { hits: 0, ranges: 0, fulls: 0, errors: 0, last: '', pf: 0, ahead: 0, listLen: 0 };
+const SEG_STAT = { hits: 0, ranges: 0, fulls: 0, errors: 0, last: '' };
 window.__segStat = SEG_STAT;
-let SEG_ACTIVE = '';                // hls.js 当前正在下载的分片，预取时跳过它
 let SEG_RANGE_OK = null;            // null=未知, true=支持 Range, false=不支持则以后都整片下载
 
 function segClear() {
   SEG_CACHE.clear();
-  SEG_PENDING.clear();
-  SEG_LIST.length = 0;
-  SEG_ACTIVE = '';
   SEG_RANGE_OK = null;
 }
 function segPut(url, buf) {
@@ -31,83 +22,6 @@ function segPut(url, buf) {
     if (first !== undefined) SEG_CACHE.delete(first);
   }
   SEG_CACHE.set(url, buf);
-}
-function segFetch(url) {
-  if (SEG_CACHE.has(url)) return Promise.resolve(SEG_CACHE.get(url));
-  if (SEG_PENDING.has(url)) return SEG_PENDING.get(url);
-  const p = fetch(url, { cache: 'default' })
-    .then((r) => {
-      if (!r.ok && r.status !== 206) throw new Error('HTTP ' + r.status);
-      return r.arrayBuffer();
-    })
-    .then((buf) => { segPut(url, buf); return buf; })
-    .finally(() => { SEG_PENDING.delete(url); });
-  SEG_PENDING.set(url, p);
-  return p;
-}
-// 自己解析 m3u8 得到分片列表（不依赖 DPlayer 内部对象），带每片起始时间
-async function segLoadList(m3u8Url) {
-  try {
-    let base = m3u8Url;
-    let r = await fetch(m3u8Url, { cache: 'no-store' });
-    if (!r.ok) return;
-    let text = await r.text();
-    if (/#EXT-X-STREAM-INF/i.test(text)) {
-      const ls = text.split('\n').map((s) => s.trim());
-      const si = ls.findIndex((l) => /^#EXT-X-STREAM-INF/i.test(l));
-      let sub = '';
-      for (let i = si + 1; i < ls.length; i++) {
-        if (ls[i] && !ls[i].startsWith('#')) { sub = ls[i]; break; }
-      }
-      if (!sub) return;
-      base = new URL(sub, m3u8Url).href;
-      r = await fetch(base, { cache: 'no-store' });
-      if (!r.ok) return;
-      text = await r.text();
-    }
-    const ls = text.split('\n').map((s) => s.trim());
-    const out = [];
-    let start = 0;
-    let dur = 0;
-    for (const l of ls) {
-      if (l.startsWith('#EXTINF:')) { dur = parseFloat(l.slice(8)) || 0; continue; }
-      if (!l || l.startsWith('#')) continue;
-      let u = l;
-      try { u = new URL(l, base).href; } catch (e) {}
-      out.push({ url: u, start });
-      start += dur;
-      dur = 0;
-    }
-    if (out.length && SEG_LIST.length === 0) {
-      out.forEach((x) => SEG_LIST.push(x));
-    }
-  } catch (e) {}
-}
-// 缓冲不足时，向后并发预取若干片（用 plain GET，hls.js 需要时直接命中内存）
-function segPrefetchAhead(v) {
-  if (!SEG_LIST.length || !v || !v.buffered || !v.buffered.length) return;
-  const t = v.currentTime || 0;
-  let ahead = 0;
-  const b = v.buffered;
-  for (let i = 0; i < b.length; i++) {
-    if (b.start(i) <= t + 1 && t <= b.end(i) + 1) ahead = Math.max(ahead, b.end(i) - t);
-  }
-  SEG_STAT.ahead = Math.round(ahead);
-  SEG_STAT.listLen = SEG_LIST.length;
-  if (ahead >= SEG_LOW_WATER) return; // 缓冲够用，不下载
-  let idx = 0;
-  for (let i = 0; i < SEG_LIST.length; i++) {
-    if (SEG_LIST[i].start <= t) idx = i;
-    else break;
-  }
-  for (let k = 1; k <= SEG_PREFETCH; k++) {
-    const item = SEG_LIST[idx + k];
-    if (!item || !item.url) break;
-    if (item.url === SEG_ACTIVE) continue;
-    if (SEG_CACHE.has(item.url) || SEG_PENDING.has(item.url)) continue;
-    SEG_STAT.pf++;
-    segFetch(item.url).catch(() => {});
-  }
 }
 function newSegStats() {
   return {
@@ -157,14 +71,6 @@ class SegRangeLoader {
     if (hit) {
       SEG_STAT.hits++;
       this._emit(hit, 1, url, context, callbacks);
-      return;
-    }
-    const pend = SEG_PENDING.get(url);
-    if (pend) {
-      // 预取正在下载这一片，等它即可，避免重复流量
-      const self = this;
-      pend.then((buf) => { if (!self.aborted) self._emit(buf, 1, url, context, callbacks); })
-        .catch(() => { if (!self.aborted) self._rangeLoad(url, config, callbacks, context); });
       return;
     }
     this._rangeLoad(url, config, callbacks, context);
@@ -236,7 +142,6 @@ class SegRangeLoader {
     const stats = resetSegStats(this.stats);
     const t0 = performance.now();
     stats.loading.start = t0;
-    SEG_ACTIVE = url;
     const ctrl = this.ctrl = new AbortController();
     const signal = ctrl.signal;
     let done = false;
@@ -247,7 +152,6 @@ class SegRangeLoader {
       if (done || this.aborted) return;
       done = true;
       clearTimeout(timer);
-      if (SEG_ACTIVE === url) SEG_ACTIVE = '';
       const now = performance.now();
       SEG_STAT.ranges++;
       stats.loaded = stats.total = buf.byteLength;
@@ -259,7 +163,6 @@ class SegRangeLoader {
     };
     const fail = (err) => {
       if (done || this.aborted) return;
-      if (SEG_ACTIVE === url) SEG_ACTIVE = '';
       if (err && err.name === 'AbortError') {
         done = true;
         clearTimeout(timer);
@@ -432,7 +335,6 @@ createApp({
     let resumeTarget = 0;
     let autoNextTimer = null;
     let lastSaveTs = 0;
-    let lastPrefetchTs = 0;
     let outroDone = false;
     // 每部剧单独记忆片头/片尾，按 source:vod_id 存在浏览器本地
     const skipCfgMap = ref((() => { try { return JSON.parse(localStorage.getItem('tv_skip_cfg') || '{}'); } catch (e) { return {}; } })());
@@ -694,7 +596,6 @@ createApp({
     }
 
     function createDp(videoUrl) {
-      if (/m3u8/i.test(videoUrl)) segLoadList(videoUrl);
       nextTick(() => {
         const el = document.getElementById('dplayer');
         if (!el) return;
@@ -712,22 +613,6 @@ createApp({
           });
           dp.on('error', onPlayerError);
           window.__dp = dp;
-          // 拿到当前线路的分片列表，供「缓冲不足时预取」使用
-          try {
-            if (dp.hls && window.Hls && Hls.Events) {
-              dp.hls.on(Hls.Events.LEVEL_LOADED, (ev, data) => {
-                const det = data && data.details;
-                if (!det || !det.fragments || !det.fragments.length) return;
-                const base = det.url || videoUrl;
-                SEG_LIST.length = 0;
-                det.fragments.forEach((f) => {
-                  let u = f.url || '';
-                  try { u = new URL(u, base).href; } catch (e) {}
-                  SEG_LIST.push({ url: u, start: f.start || 0 });
-                });
-              });
-            }
-          } catch (e) {}
           // 看门狗：15 秒内拿不到时长/首帧，视为该线路失效，自动切换
           clearTimeout(watchdog);
           let ok = false;
@@ -753,7 +638,6 @@ createApp({
             v.addEventListener('timeupdate', () => {
               playTime.value = v.currentTime || 0;
               if (Date.now() - lastSaveTs > 10000) { lastSaveTs = Date.now(); saveProgress(); }
-              if (Date.now() - lastPrefetchTs > 1000) { lastPrefetchTs = Date.now(); try { segPrefetchAhead(v); } catch (e) {} }
               const outro = curSkip.value.outro || 0;
               if (outro > 0 && !outroDone && playDuration.value > outro + 5 && (playDuration.value - playTime.value) <= outro) {
                 outroDone = true;
