@@ -807,9 +807,31 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // ==== 分片文件（.ts / .mp4 / 其他）：流式代理 + 缓存 ====
+    // ==== 分片文件（.ts / .mp4 / 其他）：带 Range 时透传并流式返回，支持前端多路并发 ====
+    const range = req.headers.range;
     try {
-      // 内存缓存命中？
+      if (range) {
+        const upstream = await proxyBinary(url, { range });
+        if (res.writableEnded || res.destroyed) { try { upstream.destroy(); } catch (e) {} return; }
+        const headers = {
+          'Content-Type': MIME[ext] || upstream.headers['content-type'] || 'application/octet-stream',
+          'Accept-Ranges': 'bytes',
+          'Cache-Control': 'public, max-age=3600',
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges',
+        };
+        if (upstream.headers['content-length']) headers['Content-Length'] = upstream.headers['content-length'];
+        if (upstream.headers['content-range']) headers['Content-Range'] = upstream.headers['content-range'];
+        res.writeHead(upstream.statusCode, headers);
+        upstream.pipe(res);
+        // 客户端断开（切集、跳转、返回页面）时必须掐断上游，否则连接会一直挂着
+        const kill = () => { try { upstream.destroy(); } catch (e) {} };
+        res.on('close', kill);
+        res.on('finish', kill);
+        return;
+      }
+
+      // 无 Range：整片下载 + 内存缓存
       const cached = cacheGet(url);
       if (cached) {
         const mime = MIME[ext] || 'application/octet-stream';
@@ -822,9 +844,12 @@ const server = http.createServer(async (req, res) => {
         return res.end(cached.buf);
       }
       const upstream = await proxyBinary(url);
+      const kill = () => { try { upstream.destroy(); } catch (e) {} };
+      res.on('close', kill);
       const chunks = [];
       upstream.on('data', (c) => chunks.push(c));
       upstream.on('end', () => {
+        if (res.writableEnded || res.destroyed) return;
         const buf = Buffer.concat(chunks);
         if (upstream.statusCode === 200 && buf.length > 0) cachePut(url, buf);
         const mime = MIME[ext] || upstream.headers['content-type'] || 'application/octet-stream';
@@ -836,8 +861,14 @@ const server = http.createServer(async (req, res) => {
         });
         res.end(buf);
       });
-      upstream.on('error', () => { res.writeHead(502); res.end('upstream seg error'); });
-    } catch (e) { res.writeHead(502); res.end('proxy seg error: ' + e.message); }
+      upstream.on('error', () => {
+        if (res.writableEnded || res.destroyed) return;
+        res.writeHead(502); res.end('upstream seg error');
+      });
+    } catch (e) {
+      if (res.writableEnded || res.destroyed) return;
+      res.writeHead(502); res.end('proxy seg error: ' + e.message);
+    }
     return;
   }
 
