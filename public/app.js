@@ -15,12 +15,14 @@ const SEG_LOW_WATER = 20;           // 剩余缓冲低于 20 秒才预取
 const SEG_PREFETCH = 2;             // 预取后面 2 片
 const SEG_STAT = { hits: 0, ranges: 0, fulls: 0, errors: 0, last: '' };
 let SEG_ACTIVE = '';                // hls.js 当前正在下载的分片，预取时跳过它
+let SEG_RANGE_OK = null;            // null=未知, true=支持 Range, false=不支持则以后都整片下载
 
 function segClear() {
   SEG_CACHE.clear();
   SEG_PENDING.clear();
   SEG_LIST.length = 0;
   SEG_ACTIVE = '';
+  SEG_RANGE_OK = null;
 }
 function segPut(url, buf) {
   if (SEG_CACHE.size >= SEG_CACHE_MAX) {
@@ -171,6 +173,8 @@ class SegRangeLoader {
       });
   }
   _rangeLoad(url, config, callbacks, context) {
+    // 已知该环境/线路不支持 Range（含老 WebView 预检失败），直接整片下载，避免每次都白试
+    if (SEG_RANGE_OK === false) { this._fullLoad(context, config, callbacks); return; }
     const stats = this.stats = newSegStats();
     const t0 = performance.now();
     stats.loading.start = t0;
@@ -204,11 +208,12 @@ class SegRangeLoader {
         if (callbacks.onTimeout) callbacks.onTimeout(stats, context);
         return;
       }
-      // Range 被拦截（老内核预检失败等）时，退回整片下载
+      // Range 被拦截（老内核预检失败等）时，退回整片下载，并记住以后不再尝试
       if (!triedFull) {
         triedFull = true;
         done = true;
         clearTimeout(timer);
+        SEG_RANGE_OK = false;
         this._fullLoad(context, config, callbacks);
         return;
       }
@@ -233,13 +238,16 @@ class SegRangeLoader {
       const probe = await fetchRange(0, 0);
       if (done) return;
       if (probe.status === 200) { // 服务端忽略 Range，直接返回了整片
+        SEG_RANGE_OK = false;
         const b = await probe.arrayBuffer();
         return finish(b, 1);
       }
       if (!probe.ok && probe.status !== 206) {
+        SEG_RANGE_OK = false;
         try { await probe.arrayBuffer(); } catch (e) {} // 必须读掉响应体，否则连接不释放
         throw new Error('HTTP ' + probe.status);
       }
+      SEG_RANGE_OK = true;
       try { await probe.arrayBuffer(); } catch (e) {} // 读掉 1 字节探测响应，释放连接
 
       // 支持 Range：立刻用 4 个连接并行分块下载
