@@ -13,7 +13,8 @@ const SEG_RANGE_PARTS = 4;          // 同时并发 4 个 Range 请求
 const SEG_RANGE_MAX = 16;           // 单片最多 16 个分块（16MB），防止异常超大文件
 const SEG_LOW_WATER = 20;           // 剩余缓冲低于 20 秒才预取
 const SEG_PREFETCH = 2;             // 预取后面 2 片
-const SEG_STAT = { hits: 0, ranges: 0, fulls: 0, errors: 0, last: '' };
+const SEG_STAT = { hits: 0, ranges: 0, fulls: 0, errors: 0, last: '', pf: 0, ahead: 0, listLen: 0 };
+window.__segStat = SEG_STAT;
 let SEG_ACTIVE = '';                // hls.js 当前正在下载的分片，预取时跳过它
 let SEG_RANGE_OK = null;            // null=未知, true=支持 Range, false=不支持则以后都整片下载
 
@@ -44,6 +45,44 @@ function segFetch(url) {
   SEG_PENDING.set(url, p);
   return p;
 }
+// 自己解析 m3u8 得到分片列表（不依赖 DPlayer 内部对象），带每片起始时间
+async function segLoadList(m3u8Url) {
+  try {
+    let base = m3u8Url;
+    let r = await fetch(m3u8Url, { cache: 'no-store' });
+    if (!r.ok) return;
+    let text = await r.text();
+    if (/#EXT-X-STREAM-INF/i.test(text)) {
+      const ls = text.split('\n').map((s) => s.trim());
+      const si = ls.findIndex((l) => /^#EXT-X-STREAM-INF/i.test(l));
+      let sub = '';
+      for (let i = si + 1; i < ls.length; i++) {
+        if (ls[i] && !ls[i].startsWith('#')) { sub = ls[i]; break; }
+      }
+      if (!sub) return;
+      base = new URL(sub, m3u8Url).href;
+      r = await fetch(base, { cache: 'no-store' });
+      if (!r.ok) return;
+      text = await r.text();
+    }
+    const ls = text.split('\n').map((s) => s.trim());
+    const out = [];
+    let start = 0;
+    let dur = 0;
+    for (const l of ls) {
+      if (l.startsWith('#EXTINF:')) { dur = parseFloat(l.slice(8)) || 0; continue; }
+      if (!l || l.startsWith('#')) continue;
+      let u = l;
+      try { u = new URL(l, base).href; } catch (e) {}
+      out.push({ url: u, start });
+      start += dur;
+      dur = 0;
+    }
+    if (out.length && SEG_LIST.length === 0) {
+      out.forEach((x) => SEG_LIST.push(x));
+    }
+  } catch (e) {}
+}
 // 缓冲不足时，向后并发预取若干片（用 plain GET，hls.js 需要时直接命中内存）
 function segPrefetchAhead(v) {
   if (!SEG_LIST.length || !v || !v.buffered || !v.buffered.length) return;
@@ -53,6 +92,8 @@ function segPrefetchAhead(v) {
   for (let i = 0; i < b.length; i++) {
     if (b.start(i) <= t + 1 && t <= b.end(i) + 1) ahead = Math.max(ahead, b.end(i) - t);
   }
+  SEG_STAT.ahead = Math.round(ahead);
+  SEG_STAT.listLen = SEG_LIST.length;
   if (ahead >= SEG_LOW_WATER) return; // 缓冲够用，不下载
   let idx = 0;
   for (let i = 0; i < SEG_LIST.length; i++) {
@@ -64,6 +105,7 @@ function segPrefetchAhead(v) {
     if (!item || !item.url) break;
     if (item.url === SEG_ACTIVE) continue;
     if (SEG_CACHE.has(item.url) || SEG_PENDING.has(item.url)) continue;
+    SEG_STAT.pf++;
     segFetch(item.url).catch(() => {});
   }
 }
@@ -74,6 +116,15 @@ function newSegStats() {
     parsing: { start: 0, end: 0 },
     buffering: { start: 0, end: 0 },
   };
+}
+// 原地重置：hls.js 会在 load 时把 loader.stats 的引用存到 frag.stats，
+// 所以不能整个替换对象，否则 frag.stats 永远停在 0。
+function resetSegStats(s) {
+  s.aborted = false; s.loaded = 0; s.retry = 0; s.total = 0; s.chunkCount = 0; s.bwEstimate = 0;
+  s.loading = { start: 0, first: 0, end: 0 };
+  s.parsing = { start: 0, end: 0 };
+  s.buffering = { start: 0, end: 0 };
+  return s;
 }
 // 自定义分片加载器：hls.js 一次只要一片，这里在片内用 Range 多路并发下载
 class SegRangeLoader {
@@ -93,8 +144,15 @@ class SegRangeLoader {
   load(context, config, callbacks) {
     if (this.aborted) return;
     const url = context.url;
-    // EXT-X-BYTERANGE 这类分片交给原生加载器，避免边界处理出错
-    if (context.rangeStart != null) { this._delegate(context, config, callbacks); return; }
+    // 只接管「媒体分片」；m3u8 清单、AES 密钥、EXT-X-BYTERANGE 一律交给原生加载器。
+    // hls.js 的分片上下文里 rangeStart/rangeEnd 都是 0（不是 null），
+    // 只有真正按字节范围取片时 rangeEnd 才大于 rangeStart。
+    const isKey = context.keyInfo !== undefined;
+    const hasByteRange = typeof context.rangeEnd === 'number' && typeof context.rangeStart === 'number' && context.rangeEnd > context.rangeStart;
+    if (!context.frag || isKey || context.responseType !== 'arraybuffer' || hasByteRange) {
+      this._delegate(context, config, callbacks);
+      return;
+    }
     const hit = SEG_CACHE.get(url);
     if (hit) {
       SEG_STAT.hits++;
@@ -113,7 +171,7 @@ class SegRangeLoader {
   }
   // 命中缓存后异步回调（同步回调会打乱 hls.js 内部状态）
   _emit(buf, chunks, url, context, callbacks) {
-    const stats = this.stats = newSegStats();
+    const stats = resetSegStats(this.stats);
     const now = performance.now();
     const data = buf.slice(0); // 复制一份，防止被 transmuxer 转移后缓存失效
     stats.loaded = data.byteLength;
@@ -143,7 +201,7 @@ class SegRangeLoader {
   // 服务端不支持 Range 时的兜底：整片直接下载
   _fullLoad(context, config, callbacks) {
     const url = context.url;
-    const stats = this.stats = newSegStats();
+    const stats = resetSegStats(this.stats);
     const t0 = performance.now();
     stats.loading.start = t0;
     const ctrl = this.ctrl = new AbortController();
@@ -175,7 +233,7 @@ class SegRangeLoader {
   _rangeLoad(url, config, callbacks, context) {
     // 已知该环境/线路不支持 Range（含老 WebView 预检失败），直接整片下载，避免每次都白试
     if (SEG_RANGE_OK === false) { this._fullLoad(context, config, callbacks); return; }
-    const stats = this.stats = newSegStats();
+    const stats = resetSegStats(this.stats);
     const t0 = performance.now();
     stats.loading.start = t0;
     SEG_ACTIVE = url;
@@ -410,6 +468,7 @@ createApp({
       fragLoadingRetryDelay: 600,
       fragLoadingTimeOut: 40000,
       fLoader: SegRangeLoader,       // 分片改用片内多路 Range 并发下载
+      loader: SegRangeLoader,        // 兼容不同 hls.js 版本：loader 也接管（文本请求内部转原生）
     };
 
     // 历史 / 收藏
@@ -635,6 +694,7 @@ createApp({
     }
 
     function createDp(videoUrl) {
+      if (/m3u8/i.test(videoUrl)) segLoadList(videoUrl);
       nextTick(() => {
         const el = document.getElementById('dplayer');
         if (!el) return;
@@ -693,7 +753,7 @@ createApp({
             v.addEventListener('timeupdate', () => {
               playTime.value = v.currentTime || 0;
               if (Date.now() - lastSaveTs > 10000) { lastSaveTs = Date.now(); saveProgress(); }
-              if (Date.now() - lastPrefetchTs > 2000) { lastPrefetchTs = Date.now(); try { segPrefetchAhead(v); } catch (e) {} }
+              if (Date.now() - lastPrefetchTs > 1000) { lastPrefetchTs = Date.now(); try { segPrefetchAhead(v); } catch (e) {} }
               const outro = curSkip.value.outro || 0;
               if (outro > 0 && !outroDone && playDuration.value > outro + 5 && (playDuration.value - playTime.value) <= outro) {
                 outroDone = true;
