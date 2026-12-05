@@ -552,12 +552,30 @@ createApp({
     }
 
     // 播放器
-    function destroyPlayer() { clearTimeout(watchdog); playTime.value = 0; playDuration.value = 0; segClear(); if (dp) { try { dp.destroy(); } catch (e) {} dp = null; } }
+    function destroyPlayer() {
+      clearTimeout(watchdog);
+      watchdog = null;
+      playTime.value = 0;
+      playDuration.value = 0;
+      segClear();
+      if (dp) {
+        // 先彻底拆掉 hls 与 video，避免旧实例继续偷偷下载抢带宽、占连接
+        try { if (dp.hls && dp.hls.destroy) dp.hls.destroy(); } catch (e) {}
+        try {
+          if (dp.video) { dp.video.pause(); dp.video.removeAttribute('src'); dp.video.load(); }
+        } catch (e) {}
+        try { dp.destroy(); } catch (e) {}
+        dp = null;
+      }
+      const el = document.getElementById('dplayer');
+      if (el) el.innerHTML = '';
+    }
 
     function createDp(videoUrl) {
       nextTick(() => {
         const el = document.getElementById('dplayer');
         if (!el) return;
+        el.innerHTML = '';
         try {
           dp = new DPlayer({
             container: el,
@@ -592,6 +610,7 @@ createApp({
               resumeTarget = 0;
             }, { once: true });
             v.addEventListener('canplay', markOk, { once: true });
+            v.addEventListener('playing', markOk, { once: true });
             v.addEventListener('timeupdate', () => {
               playTime.value = v.currentTime || 0;
               if (Date.now() - lastSaveTs > 10000) { lastSaveTs = Date.now(); saveProgress(); }
@@ -611,7 +630,7 @@ createApp({
               }
             });
           }
-          watchdog = setTimeout(() => { if (!ok && dp) onPlayerError(); }, 20000);
+          watchdog = setTimeout(() => { if (!ok && dp) onPlayerError(); }, 40000);
         } catch (e) { onPlayerError(); }
       });
     }
@@ -836,7 +855,7 @@ createApp({
         const data = await api('/api/detail?source=' + r.source + '&ids=' + r.ids);
         if (data.code === 1) {
           detail.value = data.data;
-          findAltSources(data.data.vod_name, r.source).then(() => probeAndSwitchFastest());
+          findAltSources(data.data.vod_name, r.source);
           const idx = Math.min(curEp.value, Math.max(0, data.data.episodes.length - 1));
           curEp.value = idx;
           saveHistory(data.data, idx);
