@@ -6,7 +6,7 @@ const { createApp, ref, reactive, computed, onMounted, onUnmounted, nextTick, wa
 const SEG_CACHE = new Map();        // url -> ArrayBuffer（已下载完的分片，回看时可直接命中）
 const SEG_CACHE_MAX = 16;           // 最多缓存 16 片
 const SEG_RANGE_CHUNK = 1024 * 1024; // 每个 Range 请求 1MB
-const SEG_RANGE_PARTS = 4;          // 同时并发 4 个 Range 请求
+const SEG_RANGE_PARTS = 2;          // 同时并发 2 个 Range 请求（源站对并发连接很敏感，4 路会被重置）
 const SEG_STAT = { hits: 0, ranges: 0, fulls: 0, errors: 0, last: '', waits: 0, fails: 0, lastFrag: '' };
 window.__segStat = SEG_STAT;
 let SEG_RANGE_OK = null;            // null=未知, true=最近一次走的是 Range
@@ -72,9 +72,8 @@ class SegRangeLoader {
       this._emit(hit, 1, url, context, callbacks);
       return;
     }
-    // 实测：源站按 IP 限总带宽，多路并发最多只快 1.3 倍，却经常引发 416/不完整分片。
-    // 因此分片统一走单次完整 GET（稳定优先），多线程仅保留代码备查。
-    this._fullLoad(context, config, callbacks);
+    // 恢复多路 Range 并发：实测单连接经常只有 50KB/s，4 路并发能到 300~500KB/s
+    this._rangeLoad(url, config, callbacks, context);
   }
   // 命中缓存后异步回调（同步回调会打乱 hls.js 内部状态）
   _emit(buf, chunks, url, context, callbacks) {
@@ -198,7 +197,7 @@ class SegRangeLoader {
           if (err && err.name === 'AbortError') throw err;
           lastErr = err;
           // 退避重试，避免瞬间重连又被打回
-          await new Promise((r) => setTimeout(r, 200 * (attempt + 1)));
+          await new Promise((r) => setTimeout(r, 300 * (attempt + 1)));
         }
       }
       throw lastErr || new Error('network');
@@ -232,7 +231,10 @@ class SegRangeLoader {
         for (let i = 0; i < SEG_RANGE_PARTS; i++) {
           const s = offset + i * SEG_RANGE_CHUNK;
           metas.push({ s, want: SEG_RANGE_CHUNK });
-          jobs.push(fetchRange(s, s + SEG_RANGE_CHUNK - 1));
+          jobs.push((async () => {
+            if (i > 0) await new Promise((r) => setTimeout(r, 150 * i)); // 错开建连，避免被源站判定为并发攻击
+            return fetchRange(s, s + SEG_RANGE_CHUNK - 1);
+          })());
         }
         const rs = await Promise.all(jobs);
         if (done) return;
