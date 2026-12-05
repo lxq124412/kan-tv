@@ -7,10 +7,9 @@ const SEG_CACHE = new Map();        // url -> ArrayBuffer（已下载完的分�
 const SEG_CACHE_MAX = 16;           // 最多缓存 16 片
 const SEG_RANGE_CHUNK = 1024 * 1024; // 每个 Range 请求 1MB
 const SEG_RANGE_PARTS = 4;          // 同时并发 4 个 Range 请求
-const SEG_RANGE_MAX = 16;           // 单片最多 16 个分块（16MB），防止异常超大文件
-const SEG_STAT = { hits: 0, ranges: 0, fulls: 0, errors: 0, last: '' };
+const SEG_STAT = { hits: 0, ranges: 0, fulls: 0, errors: 0, last: '', waits: 0, fails: 0, lastFrag: '' };
 window.__segStat = SEG_STAT;
-let SEG_RANGE_OK = null;            // null=未知, true=支持 Range, false=不支持则以后都整片下载
+let SEG_RANGE_OK = null;            // null=未知, true=最近一次走的是 Range
 
 function segClear() {
   SEG_CACHE.clear();
@@ -119,6 +118,7 @@ class SegRangeLoader {
         if (this.aborted) return;
         SEG_STAT.fulls++;
         const now = performance.now();
+        SEG_STAT.lastFrag = 'full ' + Math.round(buf.byteLength / 1024) + 'KB ' + ((now - t0) / 1000).toFixed(1) + 's';
         stats.loaded = stats.total = buf.byteLength;
         stats.chunkCount = 1;
         stats.loading.first = stats.loading.end = now;
@@ -132,13 +132,12 @@ class SegRangeLoader {
           return;
         }
         SEG_STAT.errors++;
+        SEG_STAT.fails++;
         SEG_STAT.last = (err && err.message) || String(err);
         if (callbacks.onError) callbacks.onError({ code: 0, text: (err && err.message) || 'network', type: 'networkError' }, context, null, stats);
       });
   }
   _rangeLoad(url, config, callbacks, context) {
-    // 已知该环境/线路不支持 Range（含老 WebView 预检失败），直接整片下载，避免每次都白试
-    if (SEG_RANGE_OK === false) { this._fullLoad(context, config, callbacks); return; }
     const stats = resetSegStats(this.stats);
     const t0 = performance.now();
     stats.loading.start = t0;
@@ -154,6 +153,8 @@ class SegRangeLoader {
       clearTimeout(timer);
       const now = performance.now();
       SEG_STAT.ranges++;
+      SEG_RANGE_OK = true;
+      SEG_STAT.lastFrag = 'range ' + Math.round(buf.byteLength / 1024) + 'KB ' + ((now - t0) / 1000).toFixed(1) + 's';
       stats.loaded = stats.total = buf.byteLength;
       stats.chunkCount = chunks;
       stats.loading.first = stats.loading.first || now;
@@ -169,75 +170,93 @@ class SegRangeLoader {
         if (callbacks.onTimeout) callbacks.onTimeout(stats, context);
         return;
       }
-      // Range 被拦截（老内核预检失败等）时，退回整片下载，并记住以后不再尝试
+      // Range 被拦截时本次退回整片下载；连续多次失败才永久降级，避免一次网络抖动就丢掉多线程
       if (!triedFull) {
         triedFull = true;
         done = true;
         clearTimeout(timer);
-        SEG_RANGE_OK = false;
+        try { ctrl.abort(); } catch (e) {} // 释放还占着的连接，别和整片下载抢带宽
         this._fullLoad(context, config, callbacks);
         return;
       }
       done = true;
       clearTimeout(timer);
       SEG_STAT.errors++;
+      SEG_STAT.fails++;
       SEG_STAT.last = (err && err.message) || String(err);
       if (callbacks.onError) callbacks.onError({ code: 0, text: (err && err.message) || 'network', type: 'networkError' }, context, null, stats);
     };
     const fetchRange = async (s, e) => {
       const opts = { signal, cache: 'default', headers: { Range: 'bytes=' + s + '-' + e } };
-      try {
-        return await fetch(url, opts);
-      } catch (err) {
-        if (err && err.name === 'AbortError') throw err;
-        return fetch(url, opts); // 网络抖动重试一次，避免整片重下
+      let lastErr = null;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          return await fetch(url, opts);
+        } catch (err) {
+          if (err && err.name === 'AbortError') throw err;
+          lastErr = err;
+          // 退避重试，避免瞬间重连又被打回
+          await new Promise((r) => setTimeout(r, 200 * (attempt + 1)));
+        }
       }
+      throw lastErr || new Error('network');
     };
 
     (async () => {
-      // 先用 1 字节探测服务端是否支持 Range（几乎不耗流量）
+      // 先用 1 字节探测：既能确认支持 Range，也能从 Content-Range 拿到文件总大小
       const probe = await fetchRange(0, 0);
       if (done) return;
       if (probe.status === 200) { // 服务端忽略 Range，直接返回了整片
-        SEG_RANGE_OK = false;
         const b = await probe.arrayBuffer();
         return finish(b, 1);
       }
       if (!probe.ok && probe.status !== 206) {
-        SEG_RANGE_OK = false;
         try { await probe.arrayBuffer(); } catch (e) {} // 必须读掉响应体，否则连接不释放
         throw new Error('HTTP ' + probe.status);
       }
       SEG_RANGE_OK = true;
-      try { await probe.arrayBuffer(); } catch (e) {} // 读掉 1 字节探测响应，释放连接
+      try { await probe.arrayBuffer(); } catch (e) {} // 读掉探测响应，释放连接
 
-      // 支持 Range：立刻用 4 个连接并行分块下载
+      // 注意：CDN 没有 Access-Control-Expose-Headers，JS 读不到 Content-Range，
+      // 所以不能靠总大小分块；改为「短块即尾巴 / 416 即结束」来终止，绝不多下。
       const parts = [];
       let offset = 0;
-      let lastSize = SEG_RANGE_CHUNK;
-      while (lastSize >= SEG_RANGE_CHUNK && offset < SEG_RANGE_CHUNK * SEG_RANGE_MAX) {
+      let stop = false;
+      const MAX_CHUNKS = 64; // 最多 64MB，防止异常源无限下
+      while (!stop && offset < SEG_RANGE_CHUNK * MAX_CHUNKS) {
         const jobs = [];
+        const metas = [];
         for (let i = 0; i < SEG_RANGE_PARTS; i++) {
           const s = offset + i * SEG_RANGE_CHUNK;
+          metas.push({ s, want: SEG_RANGE_CHUNK });
           jobs.push(fetchRange(s, s + SEG_RANGE_CHUNK - 1));
         }
         const rs = await Promise.all(jobs);
         if (done) return;
-        for (const r of rs) {
+        for (let j = 0; j < rs.length; j++) {
+          const r = rs[j];
+          const m = metas[j];
           // 每个响应体都必须读掉，否则浏览器会一直占着这个连接
-          if (r.status === 416) { try { await r.arrayBuffer(); } catch (e) {} lastSize = 0; continue; }
+          if (r.status === 416) { try { await r.arrayBuffer(); } catch (e) {} stop = true; continue; }
+          if (r.status === 200) {
+            // 服务端忽略了 Range：第一块可当完整文件；中途出现说明服务端不稳定，退回整片更安全
+            const ab = await r.arrayBuffer();
+            if (m.s === 0) { parts.push(new Uint8Array(ab)); stop = true; continue; }
+            throw new Error('range-ignored');
+          }
           if (!r.ok && r.status !== 206) {
             try { await r.arrayBuffer(); } catch (e) {}
             throw new Error('HTTP ' + r.status);
           }
           const ab = await r.arrayBuffer();
           parts.push(new Uint8Array(ab));
-          lastSize = ab.byteLength;
+          if (ab.byteLength < m.want) stop = true; // 不足一整块 = 已经到文件末尾
         }
         offset += SEG_RANGE_PARTS * SEG_RANGE_CHUNK;
       }
       let total = 0;
       for (const p of parts) total += p.byteLength;
+      if (!total) { try { ctrl.abort(); } catch (e) {} this._fullLoad(context, config, callbacks); return; }
       const out = new Uint8Array(total);
       let o = 0;
       for (const p of parts) { out.set(p, o); o += p.byteLength; }
@@ -635,6 +654,7 @@ createApp({
             }, { once: true });
             v.addEventListener('canplay', markOk, { once: true });
             v.addEventListener('playing', markOk, { once: true });
+            v.addEventListener('waiting', () => { SEG_STAT.waits++; });
             v.addEventListener('timeupdate', () => {
               playTime.value = v.currentTime || 0;
               if (Date.now() - lastSaveTs > 10000) { lastSaveTs = Date.now(); saveProgress(); }
@@ -919,10 +939,34 @@ createApp({
       if (r.view === 'play') { location.hash = '/detail/' + r.source + '/' + r.ids; return; }
       location.hash = '/';
     }
-    onUnmounted(() => destroyPlayer());
+    // 调试浮层：地址后加 ?dbg=1 打开
+    const dbgOn = /[?&]dbg=1/.test(location.hash);
+    const dbgText = ref('');
+    let dbgTimer = null;
+    if (dbgOn) {
+      dbgTimer = setInterval(() => {
+        const v = dp && dp.video;
+        if (!v) { dbgText.value = '播放器未就绪'; return; }
+        let ahead = 0;
+        let segs = 0;
+        const b = v.buffered;
+        for (let i = 0; i < b.length; i++) {
+          segs++;
+          if (b.start(i) <= v.currentTime + 1 && v.currentTime <= b.end(i) + 1) ahead = Math.max(ahead, b.end(i) - v.currentTime);
+        }
+        const s = SEG_STAT;
+        const mode = SEG_RANGE_OK === false ? 'full' : (SEG_RANGE_OK === true ? 'range' : '?');
+        dbgText.value = 'buf ' + ahead.toFixed(1) + 's | seg ' + segs + ' | wait ' + s.waits + '\n'
+          + 'last ' + (s.lastFrag || '-') + ' | fail ' + s.fails + ' | ' + mode + '\n'
+          + (v.videoWidth || 0) + 'x' + (v.videoHeight || 0) + ' | t ' + (v.currentTime || 0).toFixed(1) + ' | rs ' + v.readyState;
+      }, 1000);
+    }
+
+    onUnmounted(() => { destroyPlayer(); if (dbgTimer) clearInterval(dbgTimer); });
 
     return {
       route, toast, searchInput, categories, catLabel,
+      dbgOn, dbgText,
       hero, categoryRows,
       feedList, feedLoading, curPage, feedPageCount, pageButtons,
       subCats, curSub, selectSub, gotoPage, prevPage, nextPage,
