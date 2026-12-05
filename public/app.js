@@ -6,7 +6,10 @@ const { createApp, ref, reactive, computed, onMounted, onUnmounted, nextTick, wa
 const SEG_CACHE = new Map();        // url -> ArrayBuffer（已下载完的分片，回看时可直接命中）
 const SEG_CACHE_MAX = 16;           // 最多缓存 16 片
 const SEG_RANGE_CHUNK = 1024 * 1024; // 每个 Range 请求 1MB
-const SEG_RANGE_PARTS = 2;          // 同时并发 2 个 Range 请求（源站对并发连接很敏感，4 路会被重置）
+const SEG_RANGE_PARTS = 2;          // 起始并发 2 路（源站对瞬时并发很敏感）
+const SEG_RANGE_PARTS_MAX = 6;      // 自适应上限：连续成功会一路加到 6 路
+let SEG_DYN_PARTS = SEG_RANGE_PARTS; // 当前实际并发数
+let SEG_OK_STREAK = 0;               // 连续成功次数
 const SEG_STAT = { hits: 0, ranges: 0, fulls: 0, errors: 0, last: '', waits: 0, fails: 0, lastFrag: '' };
 window.__segStat = SEG_STAT;
 let SEG_RANGE_OK = null;            // null=未知, true=最近一次走的是 Range
@@ -155,6 +158,13 @@ class SegRangeLoader {
       const now = performance.now();
       SEG_STAT.ranges++;
       SEG_RANGE_OK = true;
+      // 自适应提速：连续成功就多加一路；被源站重置则自动减回去
+      SEG_OK_STREAK++;
+      if (SEG_OK_STREAK >= 2 && SEG_DYN_PARTS < SEG_RANGE_PARTS_MAX) {
+        SEG_DYN_PARTS++;
+        SEG_OK_STREAK = 0;
+        SEG_STAT.parts = SEG_DYN_PARTS;
+      }
       SEG_STAT.lastFrag = 'range ' + Math.round(buf.byteLength / 1024) + 'KB ' + ((now - t0) / 1000).toFixed(1) + 's';
       stats.loaded = stats.total = buf.byteLength;
       stats.chunkCount = chunks;
@@ -176,6 +186,10 @@ class SegRangeLoader {
         triedFull = true;
         done = true;
         clearTimeout(timer);
+        // 被源站重置：降低并发数，下次用更保守的策略
+        SEG_DYN_PARTS = Math.max(2, SEG_DYN_PARTS - 1);
+        SEG_OK_STREAK = 0;
+        SEG_STAT.parts = SEG_DYN_PARTS;
         try { ctrl.abort(); } catch (e) {} // 释放还占着的连接，别和整片下载抢带宽
         this._fullLoad(context, config, callbacks);
         return;
@@ -228,11 +242,12 @@ class SegRangeLoader {
       while (!stop && offset < SEG_RANGE_CHUNK * MAX_CHUNKS) {
         const jobs = [];
         const metas = [];
-        for (let i = 0; i < SEG_RANGE_PARTS; i++) {
+        const parts_n = SEG_DYN_PARTS;
+        for (let i = 0; i < parts_n; i++) {
           const s = offset + i * SEG_RANGE_CHUNK;
           metas.push({ s, want: SEG_RANGE_CHUNK });
           jobs.push((async () => {
-            if (i > 0) await new Promise((r) => setTimeout(r, 150 * i)); // 错开建连，避免被源站判定为并发攻击
+            if (i > 0) await new Promise((r) => setTimeout(r, 120 * i)); // 错开建连，避免被源站判定为并发攻击
             return fetchRange(s, s + SEG_RANGE_CHUNK - 1);
           })());
         }
@@ -257,7 +272,7 @@ class SegRangeLoader {
           parts.push(new Uint8Array(ab));
           if (ab.byteLength < m.want) stop = true; // 不足一整块 = 已经到文件末尾
         }
-        offset += SEG_RANGE_PARTS * SEG_RANGE_CHUNK;
+        offset += parts_n * SEG_RANGE_CHUNK;
       }
       let total = 0;
       for (const p of parts) total += p.byteLength;
