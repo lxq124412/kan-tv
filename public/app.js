@@ -717,6 +717,8 @@ createApp({
     function tryProxyFallback() {
       if (proxyTried) return false;
       if (!curPlayUrl || !/\.m3u8($|\?)/i.test(curPlayUrl)) return false;
+      // 已经播起来了就绝不切代理：Render 在海外，中转只会更慢
+      if (dp && dp.video && dp.video.currentTime > 1) return false;
       proxyTried = true;
       destroyPlayer();
       createDp(proxySeg(curPlayUrl));
@@ -1050,7 +1052,8 @@ createApp({
         const mode = SEG_RANGE_OK === false ? 'full' : (SEG_RANGE_OK === true ? 'range' : '?');
         dbgText.value = 'buf ' + ahead.toFixed(1) + 's | seg ' + segs + ' | wait ' + s.waits + '\n'
           + 'last ' + (s.lastFrag || '-') + ' | fail ' + s.fails + ' | ' + mode + '\n'
-          + (v.videoWidth || 0) + 'x' + (v.videoHeight || 0) + ' | t ' + (v.currentTime || 0).toFixed(1) + ' | rs ' + v.readyState;
+          + (v.videoWidth || 0) + 'x' + (v.videoHeight || 0) + ' | t ' + (v.currentTime || 0).toFixed(1) + ' | rs ' + v.readyState + '\n'
+          + 'via ' + ((curPlayUrl && curPlayUrl.indexOf('/api/seg') >= 0) ? 'proxy(慢)' : 'direct') + ' | parts ' + SEG_DYN_PARTS;
       }, 1000);
     }
 
