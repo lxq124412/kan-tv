@@ -9,7 +9,15 @@ const { createApp, ref, reactive, computed, onMounted, onUnmounted, nextTick, wa
  * 可在浏览器控制台执行 localStorage.setItem('tv_seg_proxy', 'http://你的服务器IP:8000') 切换
  */
 const SEG_PROXY = (function () {
-  try { return localStorage.getItem('tv_seg_proxy') || ''; } catch (e) { return ''; }
+  try {
+    const p = localStorage.getItem('tv_seg_proxy') || '';
+    // Render 免费层在海外，中转只会更慢，自动忽略并清理
+    if (p && /onrender\.com/i.test(p)) {
+      localStorage.removeItem('tv_seg_proxy');
+      return '';
+    }
+    return p;
+  } catch (e) { return ''; }
 })();
 // 中转模式下，源站对单 IP 不再限速，可提高并发路数
 const SEG_RANGE_PARTS_DEFAULT = SEG_PROXY ? 4 : 2;
