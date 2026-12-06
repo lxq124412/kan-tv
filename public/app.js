@@ -614,11 +614,22 @@ createApp({
       } catch (e) { showToast('加载失败'); }
     }
 
+    // 片名归一化：去空格、标点、大小写，用于跨源模糊匹配
+    function normName(s) {
+      return (s || '').replace(/[\s\u3000\p{P}\p{S}]/gu, '').toLowerCase();
+    }
     async function findAltSources(title, excludeSource) {
       altLoading.value = true; altSources.value = [];
       try {
         const data = await api('/api/list?source=all&pg=1&wd=' + encodeURIComponent(title));
-        const candidates = (data.list || []).filter((x) => x.source !== excludeSource && (x.vod_name || '').trim() === (title || '').trim());
+        const normTitle = normName(title);
+        // 模糊匹配：归一化后完全相等，或一方包含另一方（处理"第二季""番外"等差异）
+        const candidates = (data.list || []).filter((x) => {
+          if (x.source === excludeSource) return false;
+          const n = normName(x.vod_name);
+          if (!n || !normTitle) return false;
+          return n === normTitle || n.includes(normTitle) || normTitle.includes(n);
+        });
         const picked = candidates.slice(0, 5);
         const details = await Promise.allSettled(picked.map((c) => api('/api/detail?source=' + c.source + '&ids=' + c.vod_id)));
         altSources.value = details.map((r) => (r.status === 'fulfilled' && r.value.code === 1 ? r.value.data : null)).filter(Boolean);

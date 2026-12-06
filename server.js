@@ -94,13 +94,13 @@ const PUBLIC = path.join(__dirname, 'public');
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36';
 const CACHE_DIR = process.env.TMPDIR || process.env.TEMP || '/tmp';
 
-// 采集源配置
+// 采集源配置（按速度从快到慢排序，影响搜索结果默认顺序）
 const SOURCES = [
+  { id: 'jisu',    name: '极速', base: 'https://jszyapi.com/api.php/provide/vod/from/jsm3u8/' },
+  { id: 'guangsu', name: '光速', base: 'https://api.guangsuapi.com/api.php/provide/vod/from/gsm3u8/' },
   { id: 'hongniu', name: '红牛', base: 'https://www.hongniuzy2.com/api.php/provide/vod/from/hnm3u8/' },
   { id: 'baidu',   name: '百度', base: 'https://api.apibdzy.com/api.php/provide/vod/from/dbm3u8/' },
   { id: 'wujin',   name: '无尽', base: 'https://api.wujinapi.com/api.php/provide/vod/from/wjm3u8/' },
-  { id: 'jisu',    name: '极速', base: 'https://jszyapi.com/api.php/provide/vod/from/jsm3u8/' },
-  { id: 'guangsu', name: '光速', base: 'https://api.guangsuapi.com/api.php/provide/vod/from/gsm3u8/' },
 ];
 
 // 五大类
