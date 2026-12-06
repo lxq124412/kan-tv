@@ -737,7 +737,19 @@ createApp({
       });
     }
 
-    function loadPlayer(url) {
+    // 检测 m3u8 是否为 ASCII 混淆（每行一个数字，如 35=# 69=E）
+    async function isAsciiObfuscated(m3u8Url) {
+      try {
+        const r = await fetch(m3u8Url, { cache: 'no-store' });
+        if (!r.ok) return false;
+        const text = await r.text();
+        const lines = text.split('\n').filter(l => l.trim());
+        // 前几行全是纯数字 → 判定为 ASCII 混淆
+        return lines.slice(0, 5).every(l => /^\d+$/.test(l.trim())) && lines.length > 3;
+      } catch (e) { return false; }
+    }
+
+    async function loadPlayer(url) {
       if (!url) { showToast('没有可用的播放地址'); return; }
       playerError.value = false;
       curPlayUrl = url;
@@ -746,14 +758,17 @@ createApp({
       outroDone = false;
       clearTimeout(autoNextTimer);
       destroyPlayer();
-      // 配置了 Oracle 中转服务器：直接走代理（服务器会重写 m3u8 里的相对路径和 key）
-      // 未配置：优先直连，失败再 fallback 到本站 /api/seg
+      // 配置了 Oracle 中转服务器：直接走代理
       if (SEG_PROXY) {
         createDp(proxySeg(url));
+        return;
+      }
+      // 检测是否 ASCII 混淆 m3u8：混淆的必须走 /api/seg 代理（服务端会解码）
+      const obfuscated = /\.m3u8($|\?)/i.test(url) ? await isAsciiObfuscated(url) : false;
+      if (obfuscated) {
+        createDp(proxySeg(url));
       } else {
-        // 源站 m3u8 / ts / AES key 均返回 Access-Control-Allow-Origin: *，优先直连
-        // 走代理会破坏相对路径的 base URL（尤其 enc.key），导致无法解密、一直加载
-        // 直连失败（个别源 CORS 拦截）再 fallback 到 /api/seg 代理
+        // 正常 m3u8 优先直连，失败再 fallback 到代理
         createDp(url);
       }
     }
@@ -793,15 +808,16 @@ createApp({
     async function probeSpeed(m3u8Url) {
       if (!m3u8Url) return 0;
       try {
-        const r = await fetch(segProxyUrl(m3u8Url), { cache: 'no-store' });
+        // 走 /api/seg 代理（server.js 会解码 ASCII 混淆的 m3u8）
+        const r = await fetch(proxySeg(m3u8Url), { cache: 'no-store' });
         if (!r.ok) return 0;
         const text = await r.text();
         const lines = text.split('\n').map((s) => s.trim()).filter((s) => s && !s.startsWith('#'));
         if (!lines.length) return 0;
-        const base = m3u8Url.slice(0, m3u8Url.lastIndexOf('/') + 1);
-        const seg = lines[0].startsWith('http') ? lines[0] : base + lines[0];
+        // 代理重写后的分片路径是 /api/seg?url=xxx，直接用即可
+        const seg = lines[0].startsWith('/api/seg') ? lines[0] : (lines[0].startsWith('http') ? proxySeg(lines[0]) : lines[0]);
         const t0 = performance.now();
-        const fr = await fetch(segProxyUrl(seg), { cache: 'no-store' });
+        const fr = await fetch(seg, { cache: 'no-store' });
         const buf = await fr.arrayBuffer();
         const dt = (performance.now() - t0) / 1000;
         if (dt <= 0) return 0;

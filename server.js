@@ -774,6 +774,15 @@ const server = http.createServer(async (req, res) => {
         upstream.setEncoding('utf8');
         upstream.on('data', (c) => { body += c; });
         upstream.on('end', () => {
+          // 检测并解码 ASCII 混淆 m3u8（每行一个数字，如 35=# 69=E 88=X 84=T）
+          const bodyLines = body.split('\n');
+          const allDigits = bodyLines.filter(l => l.trim()).every(l => /^\d+$/.test(l.trim()));
+          if (allDigits && bodyLines.length > 3) {
+            body = bodyLines.map(l => {
+              const n = parseInt(l.trim(), 10);
+              return (n >= 0 && n <= 127) ? String.fromCharCode(n) : l;
+            }).join('');
+          }
           // 基地址
           const base = url.slice(0, url.lastIndexOf('/') + 1);
           const rewritten = body.split('\n').map((line) => {
