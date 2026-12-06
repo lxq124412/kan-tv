@@ -578,9 +578,10 @@ const server = http.createServer(async (req, res) => {
   // ---- 其余全部需要登录 ----
   const currentUser = authUser(req);
   if (!currentUser) {
-    if (p.startsWith('/api/')) return sendJson(res, 401, { code: 0, msg: '请先登录' });
-    res.writeHead(302, { Location: '/login.html' });
-    return res.end();
+    // 分片代理和健康检查不需要登录（视频源是公开的）
+    if (p === '/api/seg' || p === '/api/health') { /* 放行 */ }
+    else if (p.startsWith('/api/')) return sendJson(res, 401, { code: 0, msg: '请先登录' });
+    else { res.writeHead(302, { Location: '/login.html' }); return res.end(); }
   }
 
   if (p === '/api/me') {
