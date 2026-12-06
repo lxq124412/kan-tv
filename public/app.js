@@ -737,16 +737,42 @@ createApp({
       });
     }
 
-    // 检测 m3u8 是否为 ASCII 混淆（每行一个数字，如 35=# 69=E）
-    async function isAsciiObfuscated(m3u8Url) {
+    // 检测并在客户端解码 ASCII 混淆 m3u8（每行一个数字，如 35=# 69=E）
+    // 返回解码后的 m3u8 文本（相对路径已转绝对路径），不是混淆的返回 null
+    async function decodeAsciiM3u8(m3u8Url) {
       try {
         const r = await fetch(m3u8Url, { cache: 'no-store' });
-        if (!r.ok) return false;
+        if (!r.ok) return null;
         const text = await r.text();
-        const lines = text.split('\n').filter(l => l.trim());
+        const lines = text.split('\n');
+        const nonEmpty = lines.filter(l => l.trim());
         // 前几行全是纯数字 → 判定为 ASCII 混淆
-        return lines.slice(0, 5).every(l => /^\d+$/.test(l.trim())) && lines.length > 3;
-      } catch (e) { return false; }
+        const isObf = nonEmpty.slice(0, 5).every(l => /^\d+$/.test(l.trim())) && nonEmpty.length > 3;
+        if (!isObf) return null;
+        // 解码：每行数字 → ASCII 字符
+        const decoded = lines.map(l => {
+          const n = parseInt(l.trim(), 10);
+          return (!isNaN(n) && n >= 0 && n <= 127) ? String.fromCharCode(n) : l;
+        }).join('');
+        // 把相对路径和 key URI 转成绝对路径
+        const base = m3u8Url.slice(0, m3u8Url.lastIndexOf('/') + 1);
+        const absolute = decoded.split('\n').map(line => {
+          const t = line.trim();
+          if (!t) return line;
+          // EXT-X-KEY 的 URI
+          if (/^#EXT-X-KEY/i.test(t)) {
+            return line.replace(/URI="([^"]+)"/, (m, u) => {
+              const abs = /^https?:\/\//i.test(u) ? u : base + u;
+              return 'URI="' + abs + '"';
+            });
+          }
+          if (t.startsWith('#')) return line;
+          // 分片路径
+          if (/^https?:\/\//i.test(t)) return line;
+          return base + t;
+        }).join('\n');
+        return absolute;
+      } catch (e) { return null; }
     }
 
     async function loadPlayer(url) {
@@ -763,14 +789,18 @@ createApp({
         createDp(proxySeg(url));
         return;
       }
-      // 检测是否 ASCII 混淆 m3u8：混淆的必须走 /api/seg 代理（服务端会解码）
-      const obfuscated = /\.m3u8($|\?)/i.test(url) ? await isAsciiObfuscated(url) : false;
-      if (obfuscated) {
-        createDp(proxySeg(url));
-      } else {
-        // 正常 m3u8 优先直连，失败再 fallback 到代理
-        createDp(url);
+      // 检测是否 ASCII 混淆 m3u8：在客户端解码，转 Blob URL 播放（分片直连源站，不走代理）
+      if (/\.m3u8($|\?)/i.test(url)) {
+        const decoded = await decodeAsciiM3u8(url);
+        if (decoded) {
+          const blob = new Blob([decoded], { type: 'application/vnd.apple.mpegurl' });
+          const blobUrl = URL.createObjectURL(blob);
+          createDp(blobUrl);
+          return;
+        }
       }
+      // 正常 m3u8 优先直连，失败再 fallback 到代理
+      createDp(url);
     }
 
     function tryProxyFallback() {
@@ -804,18 +834,17 @@ createApp({
       }
     }
 
-    // 测速：走代理测真实播放速度（直连源站测速无意义，因为实际播放也走代理）
+    // 测速：直连源站测真实下载速度
     async function probeSpeed(m3u8Url) {
       if (!m3u8Url) return 0;
       try {
-        // 走 /api/seg 代理（server.js 会解码 ASCII 混淆的 m3u8）
-        const r = await fetch(proxySeg(m3u8Url), { cache: 'no-store' });
-        if (!r.ok) return 0;
-        const text = await r.text();
+        // 先在客户端解码 ASCII 混淆 m3u8
+        const decoded = await decodeAsciiM3u8(m3u8Url);
+        const text = decoded || await (await fetch(m3u8Url, { cache: 'no-store' })).text();
         const lines = text.split('\n').map((s) => s.trim()).filter((s) => s && !s.startsWith('#'));
         if (!lines.length) return 0;
-        // 代理重写后的分片路径是 /api/seg?url=xxx，直接用即可
-        const seg = lines[0].startsWith('/api/seg') ? lines[0] : (lines[0].startsWith('http') ? proxySeg(lines[0]) : lines[0]);
+        const base = m3u8Url.slice(0, m3u8Url.lastIndexOf('/') + 1);
+        const seg = lines[0].startsWith('http') ? lines[0] : base + lines[0];
         const t0 = performance.now();
         const fr = await fetch(seg, { cache: 'no-store' });
         const buf = await fr.arrayBuffer();
