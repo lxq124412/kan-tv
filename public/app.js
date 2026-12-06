@@ -1,18 +1,41 @@
 /* 看电视 - 前端逻辑（Vue3 SPA，hash 路由） */
 const { createApp, ref, reactive, computed, onMounted, onUnmounted, nextTick, watch } = Vue;
 
+/* ===== 中转代理配置 =====
+ * SEG_PROXY：分片中转服务器地址（Oracle Cloud 免费服务器）。
+ *   - 留空 '' 表示直连源站（兼容旧逻辑）
+ *   - 设置后，所有 .ts 分片、m3u8 清单、AES 密钥都通过该服务器中转
+ *   - 服务器需提供 /api/seg?url=<encoded> 接口（server.js 已实现）
+ * 可在浏览器控制台执行 localStorage.setItem('tv_seg_proxy', 'http://你的服务器IP:8000') 切换
+ */
+const SEG_PROXY = (function () {
+  try { return localStorage.getItem('tv_seg_proxy') || ''; } catch (e) { return ''; }
+})();
+// 中转模式下，源站对单 IP 不再限速，可提高并发路数
+const SEG_RANGE_PARTS_DEFAULT = SEG_PROXY ? 4 : 2;
+const SEG_RANGE_PARTS_MAX_DEFAULT = SEG_PROXY ? 8 : 6;
+
 /* ===== 分片下载：hls.js 一次只请求一片，我们在「片内」用 HTTP Range 多路并发 =====
  * 不做跨片预取：预取一旦卡住会占住连接、拖死 hls.js 的正常加载。 */
 const SEG_CACHE = new Map();        // url -> ArrayBuffer（已下载完的分片，回看时可直接命中）
 const SEG_CACHE_MAX = 16;           // 最多缓存 16 片
 const SEG_RANGE_CHUNK = 1024 * 1024; // 每个 Range 请求 1MB
-const SEG_RANGE_PARTS = 2;          // 起始并发 2 路（源站对瞬时并发很敏感）
-const SEG_RANGE_PARTS_MAX = 6;      // 自适应上限：连续成功会一路加到 6 路
-let SEG_DYN_PARTS = SEG_RANGE_PARTS; // 当前实际并发数
-let SEG_OK_STREAK = 0;               // 连续成功次数
-const SEG_STAT = { hits: 0, ranges: 0, fulls: 0, errors: 0, last: '', waits: 0, fails: 0, lastFrag: '' };
+const SEG_RANGE_PARTS = SEG_RANGE_PARTS_DEFAULT;
+const SEG_RANGE_PARTS_MAX = SEG_RANGE_PARTS_MAX_DEFAULT;
+let SEG_DYN_PARTS = SEG_RANGE_PARTS;
+let SEG_OK_STREAK = 0;
+const SEG_STAT = { hits: 0, ranges: 0, fulls: 0, errors: 0, last: '', waits: 0, fails: 0, lastFrag: '', proxy: SEG_PROXY || 'direct' };
 window.__segStat = SEG_STAT;
 let SEG_RANGE_OK = null;            // null=未知, true=最近一次走的是 Range
+
+// 把源站 URL 包装成中转代理 URL（如果配置了 SEG_PROXY）
+function segProxyUrl(url) {
+  if (!SEG_PROXY || !url) return url;
+  if (!/^https?:\/\//i.test(url)) return url;
+  // 已经是代理 URL 的不二次包装
+  if (url.startsWith(SEG_PROXY)) return url;
+  return SEG_PROXY + '/api/seg?url=' + encodeURIComponent(url);
+}
 
 function segClear() {
   SEG_CACHE.clear();
@@ -110,12 +133,13 @@ class SegRangeLoader {
   // 服务端不支持 Range 时的兜底：整片直接下载
   _fullLoad(context, config, callbacks) {
     const url = context.url;
+    const reqUrl = segProxyUrl(url);
     const stats = resetSegStats(this.stats);
     const t0 = performance.now();
     stats.loading.start = t0;
     const ctrl = this.ctrl = new AbortController();
     const timer = setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, (config && config.fragLoadingTimeOut) || 40000);
-    fetch(url, { signal: ctrl.signal, cache: 'default' })
+    fetch(reqUrl, { signal: ctrl.signal, cache: 'default' })
       .then((r) => { if (!r.ok && r.status !== 206) throw new Error('HTTP ' + r.status); return r.arrayBuffer(); })
       .then((buf) => {
         clearTimeout(timer);
@@ -142,6 +166,7 @@ class SegRangeLoader {
       });
   }
   _rangeLoad(url, config, callbacks, context) {
+    const reqUrl = segProxyUrl(url);
     const stats = resetSegStats(this.stats);
     const t0 = performance.now();
     stats.loading.start = t0;
@@ -206,7 +231,7 @@ class SegRangeLoader {
       let lastErr = null;
       for (let attempt = 0; attempt < 3; attempt++) {
         try {
-          return await fetch(url, opts);
+          return await fetch(reqUrl, opts);
         } catch (err) {
           if (err && err.name === 'AbortError') throw err;
           lastErr = err;
@@ -321,6 +346,8 @@ function proxyImg(url) {
 function proxySeg(url) {
   if (!url) return url;
   if (!/^https?:\/\//.test(url)) return url;
+  // 配置了 Oracle 中转服务器时，走中转；否则走本站 /api/seg
+  if (SEG_PROXY) return segProxyUrl(url);
   return '/api/seg?url=' + encodeURIComponent(url);
 }
 
@@ -708,15 +735,23 @@ createApp({
       outroDone = false;
       clearTimeout(autoNextTimer);
       destroyPlayer();
-      // 源站 m3u8 / ts / AES key 均返回 Access-Control-Allow-Origin: *，优先直连
-      // 走代理会破坏相对路径的 base URL（尤其 enc.key），导致无法解密、一直加载
-      // 直连失败（个别源 CORS 拦截）再 fallback 到 /api/seg 代理
-      createDp(url);
+      // 配置了 Oracle 中转服务器：直接走代理（服务器会重写 m3u8 里的相对路径和 key）
+      // 未配置：优先直连，失败再 fallback 到本站 /api/seg
+      if (SEG_PROXY) {
+        createDp(proxySeg(url));
+      } else {
+        // 源站 m3u8 / ts / AES key 均返回 Access-Control-Allow-Origin: *，优先直连
+        // 走代理会破坏相对路径的 base URL（尤其 enc.key），导致无法解密、一直加载
+        // 直连失败（个别源 CORS 拦截）再 fallback 到 /api/seg 代理
+        createDp(url);
+      }
     }
 
     function tryProxyFallback() {
       if (proxyTried) return false;
       if (!curPlayUrl || !/\.m3u8($|\?)/i.test(curPlayUrl)) return false;
+      // 配置了 Oracle 代理时不做 fallback（已经走代理了）
+      if (SEG_PROXY) return false;
       // 已经播起来了就绝不切代理：Render 在海外，中转只会更慢
       if (dp && dp.video && dp.video.currentTime > 1) return false;
       proxyTried = true;
@@ -743,11 +778,11 @@ createApp({
       }
     }
 
-    // 测速：直接测源站 URL（不走代理，测真实到达速度）
+    // 测速：走代理测真实播放速度（直连源站测速无意义，因为实际播放也走代理）
     async function probeSpeed(m3u8Url) {
       if (!m3u8Url) return 0;
       try {
-        const r = await fetch(m3u8Url, { cache: 'no-store' });
+        const r = await fetch(segProxyUrl(m3u8Url), { cache: 'no-store' });
         if (!r.ok) return 0;
         const text = await r.text();
         const lines = text.split('\n').map((s) => s.trim()).filter((s) => s && !s.startsWith('#'));
@@ -755,7 +790,7 @@ createApp({
         const base = m3u8Url.slice(0, m3u8Url.lastIndexOf('/') + 1);
         const seg = lines[0].startsWith('http') ? lines[0] : base + lines[0];
         const t0 = performance.now();
-        const fr = await fetch(seg, { cache: 'no-store' });
+        const fr = await fetch(segProxyUrl(seg), { cache: 'no-store' });
         const buf = await fr.arrayBuffer();
         const dt = (performance.now() - t0) / 1000;
         if (dt <= 0) return 0;
